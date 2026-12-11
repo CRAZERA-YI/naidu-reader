@@ -1,10 +1,15 @@
 package com.lingoreader.app.ui.settings
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,8 +27,13 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -31,6 +41,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +53,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -62,22 +74,41 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lingoreader.app.AppContainer
+import com.lingoreader.app.data.model.AppLanguage
 import com.lingoreader.app.data.model.AppSettings
 import com.lingoreader.app.data.model.OnlineEngine
 import com.lingoreader.app.data.model.PageTurnMode
 import com.lingoreader.app.data.model.ReaderTheme
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     container: AppContainer
 ) {
     val scope = rememberCoroutineScope()
     val settings by container.settingsRepo.settingsFlow.collectAsState()
+    val dictPacks by container.dictPackManager.packs.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var dictWordCount by remember { mutableIntStateOf(container.offlineDictionary.getWordCount()) }
+    var packLangToImport by remember { mutableStateOf<AppLanguage?>(null) }
+    var showLocalPackLangPicker by remember { mutableStateOf(false) }
+
+    val importPackLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        val targetLang = packLangToImport
+        if (uri == null || targetLang == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val res = container.dictPackManager.importPackFromUri(targetLang, uri)
+            res.onSuccess { cnt ->
+                snackbarHostState.showSnackbar("已导入${targetLang.label}离线词包（共 $cnt 词条）")
+            }.onFailure { err ->
+                snackbarHostState.showSnackbar("导入词包失败：${err.message}")
+            }
+        }
+    }
 
     // Local editable AI form state synced when settings load
     var aiEnabled by remember(settings.aiEnabled) { mutableStateOf(settings.aiEnabled) }
@@ -91,6 +122,7 @@ fun SettingsScreen(
     LaunchedEffect(Unit) {
         container.offlineDictionary.ensureReady()
         dictWordCount = container.offlineDictionary.getWordCount()
+        container.dictPackManager.scanInstalledPacks()
     }
 
     Scaffold(
@@ -116,32 +148,206 @@ fun SettingsScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Offline Dictionary Status
+            // 1. Multilingual Target Language & On-Demand Offline Dictionary Packs
             item {
-                SectionCard(title = "离线词典引擎") {
+                val currentTarget = AppLanguage.fromCode(settings.targetLanguage.ifBlank { "zh" })
+                SectionCard(title = "多语种互译与按需离线语言包") {
+                    Text(
+                        text = "默认译入目标语种（查词与划句翻译目标）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AppLanguage.TARGET_LANGUAGES.forEach { lang ->
+                            FilterChip(
+                                selected = currentTarget == lang,
+                                onClick = {
+                                    scope.launch {
+                                        container.settingsRepo.updateTargetLanguage(lang.code)
+                                        snackbarHostState.showSnackbar("全局译入语种已切换为：${lang.label}")
+                                    }
+                                },
+                                label = { Text("${lang.label} (${lang.badge})") }
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    // Built-in English <-> Chinese ECDICT status
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = if (dictWordCount > 0) "ECDICT 离线英汉词库已就绪" else "正在初始化离线词库...",
-                                style = MaterialTheme.typography.titleMedium
+                                text = if (dictWordCount > 0) "英语 ⇄ 中文 核心离线词库（内置）" else "正在初始化内置离线词库...",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                             )
                             Text(
                                 text = if (dictWordCount > 0) {
-                                    "内置 $dictWordCount 条核心词条 + 33,867 条词形还原，断网也可毫秒查词"
+                                    "已内置 $dictWordCount 词条 + 33,867 词形还原，免下载断网毫秒查词"
                                 } else {
-                                    "包含中高考、四六级、考研、雅思、托福、GRE 与牛津核心词汇"
+                                    "包含四六级、考研、雅思、托福、GRE 与牛津核心词汇"
                                 },
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "按需下载多语种离线词包（保持安装包仅 ~6.8MB，用哪门语言下哪门）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.height(8.dp))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AppLanguage.DOWNLOADABLE_PACKS.forEach { lang ->
+                            val info = dictPacks[lang.code]
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(5.dp),
+                                                    color = MaterialTheme.colorScheme.primaryContainer
+                                                ) {
+                                                    Text(
+                                                        text = lang.badge,
+                                                        style = MaterialTheme.typography.labelMedium.copy(
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        ),
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "${lang.label} · ${lang.nativeName}",
+                                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+                                                )
+                                            }
+                                            Spacer(Modifier.height(2.dp))
+                                            val subtitle = when {
+                                                info?.isInstalled == true ->
+                                                    "已就绪 · ${info.wordCount} 词条 (${formatPackSize(info.sizeBytes)}) · 支持断网毫秒查词"
+                                                info?.isDownloading == true ->
+                                                    "正在高速下载 ${(info.progress * 100).toInt()}%..."
+                                                !info?.error.isNullOrBlank() ->
+                                                    info?.error.orEmpty()
+                                                else -> lang.packDesc
+                                            }
+                                            Text(
+                                                text = subtitle,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (!info?.error.isNullOrBlank()) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                            )
+                                        }
+
+                                        Spacer(Modifier.width(8.dp))
+
+                                        when {
+                                            info?.isDownloading == true -> {
+                                                TextButton(
+                                                    onClick = { container.dictPackManager.cancelDownload(lang.code) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                    Spacer(Modifier.width(2.dp))
+                                                    Text("取消", fontSize = 12.sp)
+                                                }
+                                            }
+                                            info?.isInstalled == true -> {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(
+                                                        Icons.Rounded.CheckCircle,
+                                                        contentDescription = "已安装",
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(19.dp)
+                                                    )
+                                                    IconButton(
+                                                        onClick = {
+                                                            scope.launch {
+                                                                container.dictPackManager.deletePack(lang)
+                                                                snackbarHostState.showSnackbar("已卸载${lang.label}离线词包")
+                                                            }
+                                                        },
+                                                        modifier = Modifier.size(32.dp)
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.DeleteOutline,
+                                                            contentDescription = "卸载词包",
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            else -> {
+                                                OutlinedButton(
+                                                    onClick = { container.dictPackManager.downloadPack(lang) },
+                                                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
+                                                    modifier = Modifier.height(32.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("下载", fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (info?.isDownloading == true) {
+                                        Spacer(Modifier.height(6.dp))
+                                        LinearProgressIndicator(
+                                            progress = { info.progress.coerceIn(0.02f, 1f) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { showLocalPackLangPicker = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("从本地导入自定义词典包 (.zdb / .db)")
                     }
                 }
             }
@@ -342,12 +548,12 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Pronunciation Settings (Real Human Voice + TTS fallback)
+            // 4. Pronunciation Settings (Multilingual Real Human Voice + TTS fallback)
             item {
-                SectionCard(title = "英语发音朗读（真人语音）") {
+                SectionCard(title = "多语种原声发音与朗读") {
                     SettingSwitchRow(
-                        title = "优先使用真人原声发音（推荐）",
-                        subtitle = "自动获取纯正美式/英式真人 MP3 音频并缓存到本地，断网时自动回退系统 TTS",
+                        title = "优先使用原声语音（推荐）",
+                        subtitle = "自动获取英(美/英)、日、韩、德、西、法、葡、俄等纯正音频并缓存到本地，断网自动回退系统多语 TTS",
                         checked = settings.preferHumanVoice,
                         onCheckedChange = { scope.launch { container.settingsRepo.updatePreferHumanVoice(it) } }
                     )
@@ -486,7 +692,7 @@ fun SettingsScreen(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                     SettingSwitchRow(
                         title = "双击单词弹出翻译小窗",
-                        subtitle = "双击英文单词查词并提取原句，单击两侧流畅翻页",
+                        subtitle = "支持英/日/韩/德/西/法/葡/意/俄/中 10 语种智能分词查词，单击两侧流畅翻页",
                         checked = settings.tapToTranslate,
                         onCheckedChange = { scope.launch { container.settingsRepo.updateTapToTranslate(it) } }
                     )
@@ -499,8 +705,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                     SettingSwitchRow(
-                        title = "查词时自动朗读真人发音",
-                        subtitle = "每次双击英文单词立即播放真人读音",
+                        title = "查词时自动朗读原声发音",
+                        subtitle = "每次双击任意语种单词立即播放对应语种纯正读音",
                         checked = settings.autoPronounceOnTap,
                         onCheckedChange = { scope.launch { container.settingsRepo.updateAutoPronounce(it) } }
                     )
@@ -519,11 +725,11 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "• 小说式左右翻页：支持覆盖、仿真、平移、淡入淡出、无动画 5 种模式；支持音量键翻页与定时自动翻页。\n" +
-                                "• 单击翻页 / 呼出菜单：单击屏幕左侧 30% 上一页、右侧 30% 下一页、中间 40% 呼出底部工具栏（可快速调字号、切主题、开自动翻页）。\n" +
-                                "• 双击单词查词：双击任意英文单词不误触翻页，即刻弹出全义项词典、柯林斯双解与美/英真人原声发音。\n" +
-                                "• 长按划词 / 划句：拖选后点击底部「划词翻译」悬浮条或系统菜单「译 翻译」获取整句译文。\n" +
-                                "• 单词本复习：内置 SM-2 遗忘曲线记忆卡片与释义四选一测验，支持导出 CSV / Markdown。",
+                            text = "• 十语种原版阅读与互译：支持英语、日语、韩语、德语、西班牙语、法语、葡萄牙语、意大利语、俄语及中文，导入书籍自动识别语种，也可在阅读顶栏随时切换「源语种 → 目标语种」。\n" +
+                                "• 按需下载离线语言包：基础安装包保持约 6.8MB 超轻量，按需下载任意语种离线词包后，无网也能毫秒查词与词形还原。\n" +
+                                "• 小说式左右翻页：支持覆盖、仿真、平移、淡入淡出、无动画 5 种模式；支持音量键翻页与定时自动翻页。\n" +
+                                "• 双击智能分词查词：内置 Intl.Segmenter 无空格日/汉分词与欧韩词尾还原，双击任意单词即刻弹出详尽释义与原声发音。\n" +
+                                "• 多语种单词本复习：内置十语种自由互译台、按语种筛选、SM-2 遗忘曲线记忆卡片与 5 种复习测验。",
                             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -531,6 +737,53 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showLocalPackLangPicker) {
+        AlertDialog(
+            onDismissRequest = { showLocalPackLangPicker = false },
+            title = { Text("选择要导入词包的语种") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "选择对应语种后，从手机存储中选取 .zdb (GZIP SQLite) 或 .db (SQLite) 词典文件：",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AppLanguage.DOWNLOADABLE_PACKS.forEach { lang ->
+                            FilterChip(
+                                selected = packLangToImport == lang,
+                                onClick = {
+                                    packLangToImport = lang
+                                    showLocalPackLangPicker = false
+                                    importPackLauncher.launch(arrayOf("*/*"))
+                                },
+                                label = { Text("${lang.label} (${lang.badge})") }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showLocalPackLangPicker = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+}
+
+private fun formatPackSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 KB"
+    return if (bytes < 1024L * 1024L) {
+        "${bytes / 1024L} KB"
+    } else {
+        "%.1f MB".format(bytes / (1024.0 * 1024.0))
     }
 }
 

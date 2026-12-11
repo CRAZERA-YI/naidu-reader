@@ -50,6 +50,8 @@ class SettingsRepository(
         val AI_BASE_URL = stringPreferencesKey("ai_base_url")
         val AI_API_KEY = stringPreferencesKey("ai_api_key")
         val AI_MODEL = stringPreferencesKey("ai_model")
+        val DEFAULT_SOURCE_LANG = stringPreferencesKey("default_source_lang")
+        val TARGET_LANG = stringPreferencesKey("target_language")
         val SAMPLES_SEEDED = booleanPreferencesKey("samples_seeded_v1")
     }
 
@@ -74,7 +76,9 @@ class SettingsRepository(
             aiEnabled = prefs[Keys.AI_ENABLED] ?: false,
             aiBaseUrl = prefs[Keys.AI_BASE_URL] ?: "https://api.deepseek.com/v1",
             aiApiKey = prefs[Keys.AI_API_KEY] ?: "",
-            aiModel = prefs[Keys.AI_MODEL] ?: "deepseek-chat"
+            aiModel = prefs[Keys.AI_MODEL] ?: "deepseek-chat",
+            defaultSourceLang = prefs[Keys.DEFAULT_SOURCE_LANG] ?: "auto",
+            targetLanguage = prefs[Keys.TARGET_LANG] ?: "zh"
         )
     }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, AppSettings())
 
@@ -158,5 +162,13 @@ class SettingsRepository(
             it[Keys.AI_API_KEY] = apiKey.trim()
             it[Keys.AI_MODEL] = model.trim()
         }
+    }
+
+    suspend fun updateTargetLanguage(langCode: String) {
+        context.dataStore.edit { it[Keys.TARGET_LANG] = langCode.trim().lowercase() }
+    }
+
+    suspend fun updateDefaultSourceLanguage(langCode: String) {
+        context.dataStore.edit { it[Keys.DEFAULT_SOURCE_LANG] = langCode.trim().lowercase() }
     }
 }

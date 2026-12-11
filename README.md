@@ -5,15 +5,16 @@
 <h1 align="center">奶读 (NaiDu)</h1>
 
 <p align="center">
-  一款优雅丝滑的 <b>Android &amp; iOS 双端原生英语学习阅读器</b><br/>
-  支持 <b>TXT / Markdown / EPUB</b> 小说式左右翻页阅读 · 双击查词与划词翻译 · 美/英真人原声 · SM-2 单词本与随身磨耳朵<br/>
+  一款极致丝滑的 <b>Android &amp; iOS 双端原生多语种学习阅读器</b><br/>
+  支持 <b>英 / 日 / 韩 / 德 / 西 / 法 / 葡 / 意 / 俄 / 中</b> 十语种原版阅读与自由互译 · 按需下载离线词包（安装包仅 ~6.8 MB）<br/>
+  <b>TXT / Markdown / EPUB</b> 小说式 120fps 左右翻页 · <code>Intl.Segmenter</code> 智能分词双击查词 · 多语原声发音 · SM-2 单词本与随身磨耳朵<br/>
   iOS 端内置 <b>免费 Apple ID 自签 + SideStore 每日自动续签守护中心</b>（无需 MacBook 与付费开发者账号）
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(Kotlin%20%2B%20Compose)-2E5E4E?style=flat-square" alt="Android 8.0+"/>
   <img src="https://img.shields.io/badge/iOS-16.0%2B%20(SwiftUI%20%2B%20SideStore)-007AFF?style=flat-square" alt="iOS 16.0+"/>
-  <img src="https://img.shields.io/badge/Offline%20Dict-41%2C106%20Words%20%2B%2033%2C867%20Lemmas-D9822B?style=flat-square" alt="Offline Dictionary"/>
+  <img src="https://img.shields.io/badge/Languages-10%20Languages%20%2B%20On--Demand%20Offline%20Packs-D9822B?style=flat-square" alt="10 Languages"/>
 </p>
 
 ---
@@ -30,13 +31,16 @@
   - **4 套阅读主题**（羊皮纸 / 纯净白 / 护眼绿 / 柔和夜）+ 实时调节字号、行距、边距、衬线/无衬线/等宽字体。
   - 支持直接从微信 / QQ / 文件管理器选择「用奶读打开」，并内置 3 篇示例文档（MD / EPUB / TXT）开箱体验。
 
-### 2. 双击详尽查词 & 长按划词 / 划句翻译 + 真人原声
-- **离线 + 在线全义项词典**：
-  - 内置基于 MIT 协议 ECDICT 编译的 **41,106 条核心词条 + 33,867 条词形还原**离线 SQLite 词库，断网也能毫秒弹出音标、释义与考纲标签（中高考 / CET4 / CET6 / 考研 / IELTS / TOEFL / GRE / 牛津核心 / 柯林斯星级）。
-  - 联网时自动后台无感补全 **有道 + 柯林斯英汉双解** 全部义项、分词性详解、词态变化、高频短语搭配、同根派生词、同近义词与双语例句，并持久化缓存到本地 SQLite（二次查看离线秒开）。
-  - 变形词（如 `charged`、`studying`、`went`）自动联动拉取原型词完整义项。
-- **长按划词 / 划句翻译**：长按拖选短语或长句后，系统菜单置顶 **「译 翻译 / ★ 记生词」**，同时底部弹出 **「划词翻译」** 快捷条；内置有道 / MyMemory / Google 自动容错，并支持在设置中选配 **DeepSeek / 通义千问 / OpenAI** 等兼容 AI 接口获取语境精讲。
-- **美/英双真人发音**：默认播报纯正美式/英式真人 MP3 音频并自动缓存到本地（上限 50MB），单词、短语、例句与复习卡片均可即点即听；离线未缓存时自动优雅回退系统 TTS。
+### 2. 十语种智能分词查词 & 按需离线词包 & 多语原声发音
+- **十语种全栈覆盖**：支持 **英语 (`EN`)、日语 (`JA`)、韩语 (`KO`)、德语 (`DE`)、西班牙语 (`ES`)、法语 (`FR`)、葡萄牙语 (`PT`)、意大利语 (`IT`)、俄语 (`RU`)、简体中文 (`ZH`)**：
+  - 导入书籍时 `< 0.4ms` 自动识别原文语种；阅读顶栏支持一键切换 **「原文语种 → 目标译入语种」**（支持任意两门语种双向互译）。
+  - WebView 内置 **`Intl.Segmenter` 原生无空格日/汉分词**（完美兼容日语 `<ruby>` 振假名排版）、法/意 `l'/d'/qu'` 省音智能切分，以及 **`4.5ms` 帧预算时间切片渐进式生词高亮**，万字长章保持满帧 120fps 零掉帧。
+  - 内置 **10 语种形态学词形还原引擎**：日语五段/一段/サ变/形容词活用（如 `食べました → 食べる`）、韩语 30+ 助词剥离与 `~하다` 用言还原（如 `도서관에서 → 도서관`）、德语变音复数与第二分词、西/法/葡/意动词变位、俄语词格还原。
+- **超轻量基础包 + 按需下载离线词典包 (`.zdb`)**：
+  - 基础安装包经 R8 混淆压缩与 ART Baseline Profile 优化后仅 **~6.8 MB**，默认内置 **41,106 词条 + 33,867 词形还原** ECDICT 英汉/汉英离线词库。
+  - 日、韩、德、西、法、葡、意、俄 8 大语种离线词包（每包约 1.5–2.2 MB，含 2.8 万–3.1 万高频词条、日语假名读音与 JLPT 标签、韩语汉字词溯源及活用词形表）支持在设置或阅读器内 **按需一键下载 / 随时卸载**（四镜像自动容错：Gitee Raw → jsDelivr CDN → GitHub Raw → GitHub Release），亦支持从本地导入自定义 `.zdb / .db` 词库。
+- **长按划句互译 & AI 语境语法精讲**：内置有道多语词典 + 有道双向互译（含双跳桥接）+ MyMemory + Google 自动容错，并支持选配 **DeepSeek / 通义千问 / OpenAI** 等兼容接口获取针对日韩助词活用与欧洲语种变位的语境精讲。
+- **多语种纯正原声发音**：支持英（美/英双音）、日、韩、德、西、法、葡、俄等语种纯正音频播报并自动缓存到本地（上限 50MB），断网未缓存时自动切换对应语种系统离线 TTS。
 
 ### 3. 单词本 2.0 & 多模式记忆复习系统
 - **完整单词详情页 & 多原句溯源**：复用完整词典内容（美/英双音、柯林斯双解、搭配词族）；在多本书/多章节反复遇到同一生词时自动累计 **遇词次数** 并追加多条阅读原句，支持点击原句 **一键回跳原书对应章节**。
@@ -127,5 +131,5 @@ app/src/main/
 
 ## 开源致谢
 
-- 离线基础英汉词库数据整理自开源项目 [skywind3000/ECDICT](https://github.com/skywind3000/ECDICT)（MIT License）。
+- **离线基础词库与多语词包数据**：整理自开源项目 [skywind3000/ECDICT](https://github.com/skywind3000/ECDICT)（MIT）、[facebookresearch/MUSE](https://github.com/facebookresearch/MUSE)（MIT）、[open-anki-jlpt-decks / JMdict](https://github.com/jamsinclair/open-anki-jlpt-decks)（MIT / CC-BY-SA）与 [kengdic](https://github.com/garfieldnate/kengdic)（MPL / CC-BY-SA）。
 - TXT 字符集自动检测基于 [juniversalchardet](https://code.google.com/archive/p/juniversalchardet/)。

@@ -75,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lingoreader.app.AppContainer
+import com.lingoreader.app.data.model.AppLanguage
 import com.lingoreader.app.data.model.Book
 import com.lingoreader.app.data.model.BookFormat
 import kotlinx.coroutines.Dispatchers
@@ -157,7 +158,7 @@ fun BookshelfScreen(
                             style = MaterialTheme.typography.headlineMedium.copy(fontSize = 22.sp)
                         )
                         Text(
-                            text = "支持 TXT · Markdown · EPUB 双击查词与划词翻译",
+                            text = "支持 10 国语种 TXT · Markdown · EPUB 双击查词与互译",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -324,7 +325,7 @@ private fun ContinueReadingCard(
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "继续阅读",
+                    text = "继续阅读 · ${AppLanguage.fromCode(book.language).label}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -397,6 +398,18 @@ private fun BookListCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     FormatChipBadge(book.format)
+                    val bookLang = AppLanguage.fromCode(book.language)
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                    ) {
+                        Text(
+                            text = bookLang.badge,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                     if (vocabCount > 0) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
@@ -608,7 +621,7 @@ private fun EmptyBookshelfState(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = if (isFiltered) "试试切换格式筛选或清空搜索词" else "点击下方按钮导入本地 TXT、Markdown 或 EPUB 英语电子书",
+            text = if (isFiltered) "试试切换格式筛选或清空搜索词" else "点击下方按钮导入本地 TXT、Markdown 或 EPUB 原版电子书（自动识别英/日/韩/德/西/法/葡等 10 语种）",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

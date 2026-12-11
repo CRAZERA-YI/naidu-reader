@@ -2,6 +2,8 @@ package com.lingoreader.app.translation
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.util.LruCache
+import com.lingoreader.app.data.model.AppLanguage
 import com.lingoreader.app.data.model.TranslationResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -9,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 
 class OfflineDictionary(private val context: Context) {
@@ -18,11 +21,22 @@ class OfflineDictionary(private val context: Context) {
     private var db: SQLiteDatabase? = null
     @Volatile
     private var cachedWordCount: Int = 0
-    private val inflectionCache = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
+    private val packDbs = ConcurrentHashMap<String, SQLiteDatabase>()
+    private val inflectionCache = ConcurrentHashMap<String, Set<String>>()
+    private val hotLookupCache = LruCache<String, TranslationResult>(512)
 
     companion object {
         private const val ASSET_GZ = "dictionary.zdb"
         private const val DB_FILE_NAME = "ecdict_offline_v1.db"
+
+        fun dbFileForLanguage(context: Context, langCode: String): File {
+            val code = langCode.trim().lowercase()
+            return if (code == "en") {
+                context.getDatabasePath(DB_FILE_NAME)
+            } else {
+                context.getDatabasePath("offline_dict_${code}_v1.db")
+            }
+        }
 
         private val TAG_DISPLAY_MAP = mapOf(
             "zk" to "中考",
@@ -148,14 +162,145 @@ class OfflineDictionary(private val context: Context) {
 
     fun getWordCount(): Int = cachedWordCount
 
-    suspend fun lookup(rawQuery: String): TranslationResult? = withContext(Dispatchers.IO) {
-        if (!ensureReady()) return@withContext null
-        val database = db ?: return@withContext null
+    fun closeLanguagePack(langCode: String) {
+        val code = langCode.trim().lowercase()
+        if (code == "en") return
+        packDbs.remove(code)?.let { handle ->
+            runCatching { if (handle.isOpen) handle.close() }
+        }
+        hotLookupCache.evictAll()
+    }
 
-        val cleaned = cleanQuery(rawQuery)
+    fun reloadLanguagePack(langCode: String) {
+        closeLanguagePack(langCode)
+        openPackDatabaseIfInstalled(langCode)
+    }
+
+    fun isLanguageAvailableOffline(lang: AppLanguage): Boolean {
+        return when (lang) {
+            AppLanguage.EN, AppLanguage.ZH -> true
+            AppLanguage.AUTO -> true
+            else -> {
+                val f = dbFileForLanguage(context, lang.code)
+                f.exists() && f.length() > 8192L
+            }
+        }
+    }
+
+    private fun openPackDatabaseIfInstalled(langCode: String): SQLiteDatabase? {
+        val code = langCode.trim().lowercase()
+        if (code == "en") return db
+        packDbs[code]?.takeIf { it.isOpen }?.let { return it }
+        val file = dbFileForLanguage(context, code)
+        if (!file.exists() || file.length() < 8192L) return null
+        return runCatching {
+            val opened = SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+            packDbs[code] = opened
+            opened
+        }.getOrNull()
+    }
+
+    suspend fun lookup(
+        rawQuery: String,
+        sourceLang: AppLanguage = AppLanguage.EN,
+        targetLang: AppLanguage = AppLanguage.ZH
+    ): TranslationResult? = withContext(Dispatchers.IO) {
+        val effectiveSrc = if (sourceLang == AppLanguage.AUTO) {
+            LanguageSupport.detectLanguage(rawQuery, AppLanguage.EN)
+        } else {
+            sourceLang
+        }
+
+        val cleaned = LanguageSupport.cleanWord(rawQuery, effectiveSrc)
         if (cleaned.isEmpty()) return@withContext null
         val lower = cleaned.lowercase()
 
+        val cacheKey = "${effectiveSrc.code}:${targetLang.code}:$lower"
+        hotLookupCache.get(cacheKey)?.let { return@withContext it }
+
+        // Reverse Chinese -> Foreign lookup when source text is Chinese!
+        if (effectiveSrc == AppLanguage.ZH) {
+            val rev = reverseLookupFromChinese(cleaned, targetLang)
+            if (rev != null) hotLookupCache.put(cacheKey, rev)
+            return@withContext rev
+        }
+
+        val database: SQLiteDatabase = if (effectiveSrc == AppLanguage.EN) {
+            if (!ensureReady()) return@withContext null
+            db ?: return@withContext null
+        } else {
+            openPackDatabaseIfInstalled(effectiveSrc.code) ?: return@withContext null
+        }
+
+        val rawHit = lookupInDatabase(database, cleaned, lower, effectiveSrc) ?: return@withContext null
+        val adapted = adaptResultToTarget(rawHit, effectiveSrc, targetLang)
+        hotLookupCache.put(cacheKey, adapted)
+        adapted
+    }
+
+    private fun adaptResultToTarget(
+        hit: TranslationResult,
+        srcLang: AppLanguage,
+        targetLang: AppLanguage
+    ): TranslationResult {
+        val packLabel = if (srcLang == AppLanguage.EN) "离线词典 (ECDICT)" else "离线词包 (${srcLang.label})"
+        val primaryMeaning = when (targetLang) {
+            AppLanguage.EN -> hit.englishDef.ifBlank { hit.chineseMeaning }
+            AppLanguage.ZH -> hit.chineseMeaning.ifBlank { hit.englishDef }
+            else -> hit.chineseMeaning.ifBlank { hit.englishDef }
+        }
+        return hit.copy(
+            chineseMeaning = primaryMeaning,
+            sourceLanguage = srcLang.code,
+            targetLanguage = targetLang.code,
+            sourceLabel = packLabel
+        )
+    }
+
+    private suspend fun reverseLookupFromChinese(
+        zhWord: String,
+        targetLang: AppLanguage
+    ): TranslationResult? {
+        val targetDb: SQLiteDatabase? = when (targetLang) {
+            AppLanguage.EN, AppLanguage.ZH, AppLanguage.AUTO -> {
+                if (ensureReady()) db else null
+            }
+            else -> openPackDatabaseIfInstalled(targetLang.code) ?: (if (ensureReady()) db else null)
+        }
+        val sq = targetDb ?: return null
+        val matches = mutableListOf<String>()
+        runCatching {
+            sq.rawQuery(
+                "SELECT word, phonetic, translation FROM words WHERE translation LIKE ? LIMIT 6",
+                arrayOf("%$zhWord%")
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val w = c.getString(0)
+                    val ph = c.getString(1).orEmpty()
+                    val tr = normalizeNewlines(c.getString(2)).lineSequence().firstOrNull().orEmpty()
+                    val phStr = if (ph.isNotBlank()) " /$ph/" else ""
+                    matches.add("• $w$phStr — $tr")
+                }
+            }
+        }
+        if (matches.isEmpty()) return null
+        return TranslationResult(
+            query = zhWord,
+            displayWord = zhWord,
+            lemma = zhWord,
+            chineseMeaning = matches.joinToString("\n"),
+            sourceLanguage = AppLanguage.ZH.code,
+            targetLanguage = targetLang.code,
+            sourceLabel = "离线反查词库"
+        )
+    }
+
+    private fun lookupInDatabase(
+        database: SQLiteDatabase,
+        cleaned: String,
+        lower: String,
+        lang: AppLanguage
+    ): TranslationResult? {
         // 1. Direct exact match
         val exact = queryWordExact(database, lower)
         val lemmaInfo = queryLemma(database, lower)
@@ -168,13 +313,13 @@ class OfflineDictionary(private val context: Context) {
                     t.isEmpty() || (t.contains(lemmaInfo.first, ignoreCase = true) &&
                         (t.contains("的过去") || t.contains("的复数") || t.contains("的现在分词") ||
                             t.contains("的第三人称") || t.contains("的比较级") || t.contains("的最高级") ||
-                            t.contains("分词") || t.contains("变形")))
+                            t.contains("分词") || t.contains("变形") || t.contains("变位")))
                 }
 
             if (isPointerOnly && lemmaInfo != null) {
                 val baseHit = queryWordExact(database, lemmaInfo.first)
                 if (baseHit != null) {
-                    return@withContext baseHit.copy(
+                    return baseHit.copy(
                         query = cleaned,
                         displayWord = cleaned,
                         lemma = baseHit.displayWord.lowercase(),
@@ -183,25 +328,23 @@ class OfflineDictionary(private val context: Context) {
                 }
             }
 
-            // Standalone headword (e.g. "evening", "building", "charged", "rose", "left"):
-            // keep its own headword as lemma so saving never hijacks it into an unrelated base word!
             val formNote = if (lemmaInfo != null && lemmaInfo.first != lower) {
                 "亦为 ${lemmaInfo.first} 的${lemmaInfo.second}"
             } else {
                 ""
             }
-            return@withContext exact.copy(
+            return exact.copy(
                 query = cleaned,
                 lemma = exact.displayWord.lowercase(),
                 formNote = formNote
             )
         }
 
-        // 2. Lemma table lookup (handles irregular verbs, plurals, participles, etc.)
+        // 2. Lemma table lookup
         if (lemmaInfo != null) {
             val baseResult = queryWordExact(database, lemmaInfo.first)
             if (baseResult != null) {
-                return@withContext baseResult.copy(
+                return baseResult.copy(
                     query = cleaned,
                     displayWord = cleaned,
                     lemma = baseResult.displayWord,
@@ -210,29 +353,31 @@ class OfflineDictionary(private val context: Context) {
             }
         }
 
-        // 3. Rule-based morphological stemming fallback
-        for ((candidate, formLabel) in generateMorphCandidates(lower)) {
-            val hit = queryWordExact(database, candidate)
+        // 3. Multilingual morphological stemming / de-inflection fallback (EN/JA/KO/DE/ES/FR/PT/IT/RU)
+        for ((candidate, formLabel) in LanguageSupport.generateMorphCandidates(cleaned, lang)) {
+            val candLower = candidate.lowercase()
+            val hit = queryWordExact(database, candLower)
+                ?: queryLemma(database, candLower)?.let { l -> queryWordExact(database, l.first) }
             if (hit != null) {
-                return@withContext hit.copy(
+                return hit.copy(
                     query = cleaned,
                     displayWord = cleaned,
                     lemma = hit.displayWord,
-                    formNote = "${hit.displayWord} 的$formLabel"
+                    formNote = "${hit.displayWord} · $formLabel"
                 )
             }
         }
 
-        // 4. Strip-word normalized fallback (e.g., hyphenated variants)
-        val sw = lower.replace(Regex("[^a-z0-9]"), "")
+        // 4. Strip-word normalized fallback
+        val sw = lower.replace(Regex("[^\\p{L}\\p{N}]"), "")
         if (sw.isNotEmpty() && sw != lower) {
             val swHit = queryBySw(database, sw)
             if (swHit != null) {
-                return@withContext swHit.copy(query = cleaned)
+                return swHit.copy(query = cleaned)
             }
         }
 
-        null
+        return null
     }
 
     private fun queryWordExact(database: SQLiteDatabase, wordLower: String): TranslationResult? {
@@ -241,16 +386,17 @@ class OfflineDictionary(private val context: Context) {
             arrayOf(wordLower)
         ).use { c ->
             if (!c.moveToFirst()) return null
-            val word = c.getString(0)
-            val phonetic = c.getString(1)
-            val definition = normalizeNewlines(c.getString(2))
-            val translation = normalizeNewlines(c.getString(3))
-            val tagRaw = c.getString(4)
-            val collins = c.getInt(5)
-            val oxford = c.getInt(6) == 1
+            val word = c.getString(0).orEmpty()
+            val phonetic = c.getString(1).orEmpty()
+            val definition = normalizeNewlines(c.getString(2).orEmpty())
+            val translation = normalizeNewlines(c.getString(3).orEmpty())
+            val tagRaw = c.getString(4).orEmpty()
+            val collins = if (c.isNull(5)) 0 else c.getInt(5)
+            val oxford = !c.isNull(6) && c.getInt(6) == 1
 
             val tags = tagRaw.split(Regex("\\s+"))
-                .mapNotNull { TAG_DISPLAY_MAP[it.lowercase()] }
+                .filter { it.isNotBlank() }
+                .map { TAG_DISPLAY_MAP[it.lowercase()] ?: it }
                 .distinct()
 
             return TranslationResult(
@@ -275,17 +421,17 @@ class OfflineDictionary(private val context: Context) {
             arrayOf(sw)
         ).use { c ->
             if (!c.moveToFirst()) return null
-            val word = c.getString(0)
+            val word = c.getString(0).orEmpty()
             return TranslationResult(
                 query = word,
                 displayWord = word,
                 lemma = word,
-                phoneticUs = c.getString(1),
-                englishDef = normalizeNewlines(c.getString(2)),
-                chineseMeaning = normalizeNewlines(c.getString(3)),
-                tags = c.getString(4).split(Regex("\\s+")).mapNotNull { TAG_DISPLAY_MAP[it.lowercase()] },
-                collins = c.getInt(5),
-                oxford = c.getInt(6) == 1,
+                phoneticUs = c.getString(1).orEmpty(),
+                englishDef = normalizeNewlines(c.getString(2).orEmpty()),
+                chineseMeaning = normalizeNewlines(c.getString(3).orEmpty()),
+                tags = c.getString(4).orEmpty().split(Regex("\\s+")).filter { it.isNotBlank() }.map { TAG_DISPLAY_MAP[it.lowercase()] ?: it },
+                collins = if (c.isNull(5)) 0 else c.getInt(5),
+                oxford = !c.isNull(6) && c.getInt(6) == 1,
                 isPhrase = word.contains(' '),
                 sourceLabel = "离线词典 (ECDICT)"
             )
@@ -309,15 +455,17 @@ class OfflineDictionary(private val context: Context) {
      * Returns unambiguous grammatical inflections of [baseWordLower] (excluding standalone homonyms
      * like "evening" for "even" or "rose" for "rise"), cached in memory for O(1) reader highlighting.
      */
-    fun getSafeInflections(baseWordLower: String): Set<String> {
+    fun getSafeInflections(baseWordLower: String, langCode: String = "en"): Set<String> {
         val clean = baseWordLower.trim().lowercase()
         if (clean.length < 2 || clean.contains(' ')) return emptySet()
-        inflectionCache[clean]?.let { return it }
+        val cacheKey = "${langCode.lowercase()}:$clean"
+        inflectionCache[cacheKey]?.let { return it }
 
-        val database = db ?: return emptySet()
+        val database = (if (langCode.equals("en", true)) db else openPackDatabaseIfInstalled(langCode))
+            ?: return emptySet()
         if (!database.isOpen) return emptySet()
 
-        val result = runCatching {
+        val result: Set<String> = runCatching {
             val out = HashSet<String>()
             database.rawQuery(
                 """
@@ -332,16 +480,19 @@ class OfflineDictionary(private val context: Context) {
                     val inflected = c.getString(0)?.trim()?.lowercase().orEmpty()
                     if (inflected.length < 2) continue
                     val trans = if (c.isNull(1)) null else c.getString(1)
-                    if (trans.isNullOrBlank() || trans.contains(clean, ignoreCase = true)) {
+                    if (!langCode.equals("en", ignoreCase = true) ||
+                        trans.isNullOrBlank() ||
+                        trans.contains(clean, ignoreCase = true)
+                    ) {
                         out.add(inflected)
                     }
                 }
             }
-            out as Set<String>
+            out
         }.getOrDefault(emptySet())
 
-        if (db?.isOpen == true) {
-            inflectionCache[clean] = result
+        if (database.isOpen) {
+            inflectionCache[cacheKey] = result
         }
         return result
     }

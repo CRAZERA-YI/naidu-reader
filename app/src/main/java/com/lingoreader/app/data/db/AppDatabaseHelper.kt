@@ -28,7 +28,7 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DATABASE_NAME = "lingoreader_app.db"
-        private const val DATABASE_VERSION = 3
+        private const val DATABASE_VERSION = 4
 
         private const val TABLE_BOOKS = "books"
         private const val TABLE_VOCAB = "vocab_words"
@@ -51,7 +51,8 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 scroll_progress REAL NOT NULL DEFAULT 0,
                 file_size INTEGER NOT NULL DEFAULT 0,
                 added_at INTEGER NOT NULL,
-                last_read_at INTEGER NOT NULL DEFAULT 0
+                last_read_at INTEGER NOT NULL DEFAULT 0,
+                language TEXT NOT NULL DEFAULT 'en'
             )
             """.trimIndent()
         )
@@ -85,12 +86,14 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 next_review_at INTEGER NOT NULL,
                 review_count INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                language TEXT NOT NULL DEFAULT 'en'
             )
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_vocab_next_review ON $TABLE_VOCAB(next_review_at ASC)")
         db.execSQL("CREATE INDEX idx_vocab_lemma ON $TABLE_VOCAB(lemma)")
+        db.execSQL("CREATE INDEX idx_vocab_lang ON $TABLE_VOCAB(language)")
 
         createDictCacheTable(db)
         createStudyLogsTable(db)
@@ -113,6 +116,11 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 runCatching { db.execSQL(sql) }
             }
             createStudyLogsTable(db)
+        }
+        if (oldVersion < 4) {
+            runCatching { db.execSQL("ALTER TABLE $TABLE_BOOKS ADD COLUMN language TEXT NOT NULL DEFAULT 'en'") }
+            runCatching { db.execSQL("ALTER TABLE $TABLE_VOCAB ADD COLUMN language TEXT NOT NULL DEFAULT 'en'") }
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_vocab_lang ON $TABLE_VOCAB(language)") }
         }
     }
 
@@ -238,8 +246,16 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put("file_size", book.fileSize)
             put("added_at", book.addedAt)
             put("last_read_at", book.lastReadAt)
+            put("language", book.language.ifBlank { "en" })
         }
         writableDatabase.insertWithOnConflict(TABLE_BOOKS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun updateBookLanguage(bookId: String, langCode: String) {
+        val cv = ContentValues().apply {
+            put("language", langCode.trim().lowercase().ifBlank { "en" })
+        }
+        writableDatabase.update(TABLE_BOOKS, cv, "id = ?", arrayOf(bookId))
     }
 
     fun updateBookProgress(bookId: String, chapter: Int, scrollProgress: Float, totalChapters: Int) {
@@ -271,7 +287,8 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(
             scrollProgress = getFloat(getColumnIndexOrThrow("scroll_progress")),
             fileSize = getLong(getColumnIndexOrThrow("file_size")),
             addedAt = getLong(getColumnIndexOrThrow("added_at")),
-            lastReadAt = getLong(getColumnIndexOrThrow("last_read_at"))
+            lastReadAt = getLong(getColumnIndexOrThrow("last_read_at")),
+            language = getStringOrDefault("language", "en")
         )
     }
 
@@ -392,6 +409,7 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put("ease_factor", easeFactor)
             put("next_review_at", nextReviewAt)
             put("review_count", reviewCount)
+            put("language", language.ifBlank { "en" })
             put("updated_at", System.currentTimeMillis())
         }
     }
@@ -428,7 +446,8 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(
             nextReviewAt = getLong(getColumnIndexOrThrow("next_review_at")),
             reviewCount = getInt(getColumnIndexOrThrow("review_count")),
             createdAt = getLong(getColumnIndexOrThrow("created_at")),
-            updatedAt = getLong(getColumnIndexOrThrow("updated_at"))
+            updatedAt = getLong(getColumnIndexOrThrow("updated_at")),
+            language = getStringOrDefault("language", "en")
         )
     }
 

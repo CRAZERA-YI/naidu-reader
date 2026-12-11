@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lingoreader.app.AppContainer
+import com.lingoreader.app.data.model.AppLanguage
 import com.lingoreader.app.data.model.AppSettings
 import com.lingoreader.app.data.model.ReviewScope
 import kotlinx.coroutines.delay
@@ -122,19 +123,26 @@ fun AudioRadioScreen(
         if (!isPlaying || playlist.isEmpty()) return@LaunchedEffect
         val w = playlist.getOrNull(currentIndex) ?: return@LaunchedEffect
 
+        val wLang = AppLanguage.fromCode(w.language)
         for (rep in 1..repeatCount) {
             if (!isPlaying) return@LaunchedEffect
-            val accent = if (alternateAccents && rep % 2 == 0) {
+            val accent = if (wLang == AppLanguage.EN && alternateAccents && rep % 2 == 0) {
                 if (settings.ttsAccent == "US") "UK" else "US"
             } else {
                 settings.ttsAccent
             }
-            statusText = "正在播报 (${if (accent == "UK") "英音" else "美音"} · 第 $rep/$repeatCount 遍)"
+            val voiceDesc = if (wLang == AppLanguage.EN) {
+                if (accent == "UK") "英音" else "美音"
+            } else {
+                wLang.label
+            }
+            statusText = "正在播报 ($voiceDesc · 第 $rep/$repeatCount 遍)"
             container.ttsManager.speak(
                 text = w.word,
                 accent = accent,
                 speed = settings.ttsSpeed,
-                preferHumanVoice = settings.preferHumanVoice
+                preferHumanVoice = settings.preferHumanVoice,
+                langCode = w.language
             )
             // Wait for word audio + breathing gap
             delay(pauseMs.toLong())
@@ -147,7 +155,8 @@ fun AudioRadioScreen(
                 text = ctxSentence,
                 accent = settings.ttsAccent,
                 speed = settings.ttsSpeed,
-                preferHumanVoice = settings.preferHumanVoice
+                preferHumanVoice = settings.preferHumanVoice,
+                langCode = w.language
             )
             val estDurationMs = (ctxSentence.length * 68L).coerceIn(2800L, 9500L)
             delay(estDurationMs)

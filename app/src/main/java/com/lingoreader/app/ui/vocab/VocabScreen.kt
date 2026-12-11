@@ -52,10 +52,13 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -100,9 +103,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.lingoreader.app.AppContainer
+import com.lingoreader.app.data.model.AppLanguage
 import com.lingoreader.app.data.model.AppSettings
 import com.lingoreader.app.data.model.ReviewMode
 import com.lingoreader.app.data.model.ReviewScope
+import com.lingoreader.app.data.model.TranslationResult
 import com.lingoreader.app.data.model.VocabMaskMode
 import com.lingoreader.app.data.model.VocabSortMode
 import com.lingoreader.app.data.model.VocabWord
@@ -149,6 +154,7 @@ fun VocabScreen(
 
     // Extra multi-dimensional filters
     var showAdvancedFilters by rememberSaveable { mutableStateOf(false) }
+    var selectedLanguage by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedBookTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedExamTag by rememberSaveable { mutableStateOf<String?>(null) }
@@ -166,6 +172,7 @@ fun VocabScreen(
     var showImportDialog by remember { mutableStateOf(false) }
     var showStatsSheet by remember { mutableStateOf(false) }
     var showReviewSetupSheet by remember { mutableStateOf(false) }
+    var showMutualTranslateSheet by remember { mutableStateOf(false) }
 
     val now = System.currentTimeMillis()
     val analytics = remember(words, studyLogs) { StudyStatsCalculator.compute(words, studyLogs) }
@@ -182,9 +189,15 @@ fun VocabScreen(
     val availableGroups = remember(words) {
         words.map { it.customGroup.trim() }.filter { it.isNotBlank() }.distinct().sorted()
     }
+    val languageCounts = remember(words) {
+        words.groupingBy { it.language.ifBlank { "en" }.lowercase() }.eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { AppLanguage.fromCode(it.key) to it.value }
+    }
 
     val filteredWords = remember(
-        words, searchQuery, filter, sortMode, selectedBookTitle, selectedGroup, selectedExamTag
+        words, searchQuery, filter, sortMode, selectedLanguage, selectedBookTitle, selectedGroup, selectedExamTag
     ) {
         val base = words.filter { w ->
             val statusOk = when (filter) {
@@ -194,6 +207,7 @@ fun VocabScreen(
                 VocabFilter.STARRED -> w.starred
                 VocabFilter.MASTERED -> w.isMastered
             }
+            val langOk = selectedLanguage == null || w.language.ifBlank { "en" }.equals(selectedLanguage, ignoreCase = true)
             val bookOk = selectedBookTitle == null ||
                 w.bookTitle == selectedBookTitle ||
                 w.allContexts.any { it.bookTitle == selectedBookTitle }
@@ -206,7 +220,7 @@ fun VocabScreen(
                 w.bookTitle.contains(searchQuery, ignoreCase = true) ||
                 w.note.contains(searchQuery, ignoreCase = true) ||
                 w.customGroup.contains(searchQuery, ignoreCase = true)
-            statusOk && bookOk && groupOk && tagOk && queryOk
+            statusOk && langOk && bookOk && groupOk && tagOk && queryOk
         }
 
         when (sortMode) {
@@ -298,6 +312,9 @@ fun VocabScreen(
                         )
                     },
                     actions = {
+                        IconButton(onClick = { showMutualTranslateSheet = true }) {
+                            Icon(Icons.Rounded.Translate, contentDescription = "多语种互译台")
+                        }
                         IconButton(onClick = { showStatsSheet = true }) {
                             Icon(Icons.Rounded.BarChart, contentDescription = "学习统计")
                         }
@@ -483,6 +500,33 @@ fun VocabScreen(
                 }
             }
 
+            // 3b. Language Filter Chips (shown automatically when multilingual words exist or filter is active)
+            if (languageCounts.size > 1 || selectedLanguage != null) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedLanguage == null,
+                            onClick = { selectedLanguage = null },
+                            label = { Text("全部语种 (${words.size})") }
+                        )
+                        languageCounts.forEach { (lang, cnt) ->
+                            FilterChip(
+                                selected = selectedLanguage == lang.code,
+                                onClick = {
+                                    selectedLanguage = if (selectedLanguage == lang.code) null else lang.code
+                                },
+                                label = { Text("${lang.label} ($cnt)") }
+                            )
+                        }
+                    }
+                }
+            }
+
             // 4. Quick Study Tools Bar: Red-Film Mask Mode + Sort + Advanced Filters Toggle
             item {
                 Row(
@@ -524,7 +568,7 @@ fun VocabScreen(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val hasAdv = selectedBookTitle != null || selectedGroup != null || selectedExamTag != null
+                        val hasAdv = selectedLanguage != null || selectedBookTitle != null || selectedGroup != null || selectedExamTag != null
                         IconButton(
                             onClick = { showAdvancedFilters = !showAdvancedFilters },
                             modifier = Modifier.size(34.dp)
@@ -677,7 +721,8 @@ fun VocabScreen(
                                 text = word.word,
                                 accent = settings.ttsAccent,
                                 speed = settings.ttsSpeed,
-                                preferHumanVoice = settings.preferHumanVoice
+                                preferHumanVoice = settings.preferHumanVoice,
+                                langCode = word.language
                             )
                         },
                         onToggleStar = {
@@ -711,6 +756,20 @@ fun VocabScreen(
     }
 
     // ---- Modal Sheets & Dialogs ----
+
+    if (showMutualTranslateSheet) {
+        ModalBottomSheet(onDismissRequest = { showMutualTranslateSheet = false }) {
+            MutualTranslatorSheetContent(
+                container = container,
+                settings = settings,
+                onSavedWord = { savedWord ->
+                    scope.launch {
+                        snackbarHostState.showSnackbar("已收录「${savedWord}」到单词本")
+                    }
+                }
+            )
+        }
+    }
 
     if (showStatsSheet) {
         ModalBottomSheet(onDismissRequest = { showStatsSheet = false }) {
@@ -958,6 +1017,7 @@ private fun VocabWordCard(
                     Spacer(Modifier.width(6.dp))
                 }
                 Column(modifier = Modifier.weight(1f)) {
+                    val wordLang = AppLanguage.fromCode(word.language)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (hideWord) {
                             Surface(
@@ -966,7 +1026,7 @@ private fun VocabWordCard(
                                 color = MaterialTheme.colorScheme.surfaceVariant
                             ) {
                                 Text(
-                                    text = "点击显示英文 (${word.word.length} 字母)",
+                                    text = "点击显示${wordLang.label} (${word.word.length} 字符)",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -979,6 +1039,19 @@ private fun VocabWordCard(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (wordLang != AppLanguage.EN) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f)
+                            ) {
+                                Text(
+                                    text = wordLang.badge,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                         Surface(shape = RoundedCornerShape(6.dp), color = masteryBg) {
                             Text(
@@ -1046,7 +1119,7 @@ private fun VocabWordCard(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "已遮罩中文释义 · 点击揭晓",
+                            text = "已遮罩释义 · 点击揭晓",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
@@ -1254,9 +1327,9 @@ private fun AddVocabDialog(
         title = { Text("手动添加生词") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = word, onValueChange = { word = it }, label = { Text("英文单词或短语 *") }, singleLine = true)
-                OutlinedTextField(value = phonetic, onValueChange = { phonetic = it }, label = { Text("音标（选填）") }, singleLine = true)
-                OutlinedTextField(value = meaning, onValueChange = { meaning = it }, label = { Text("中文释义 *") }, maxLines = 3)
+                OutlinedTextField(value = word, onValueChange = { word = it }, label = { Text("任意语种单词或短语 *") }, singleLine = true)
+                OutlinedTextField(value = phonetic, onValueChange = { phonetic = it }, label = { Text("音标 / 假名读音（选填）") }, singleLine = true)
+                OutlinedTextField(value = meaning, onValueChange = { meaning = it }, label = { Text("释义 *") }, maxLines = 3)
                 OutlinedTextField(value = sentence, onValueChange = { sentence = it }, label = { Text("例句（选填）") }, maxLines = 2)
                 OutlinedTextField(value = group, onValueChange = { group = it }, label = { Text("自定义分组（选填）") }, singleLine = true)
                 OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("助记笔记（选填）") }, maxLines = 2)
@@ -1288,21 +1361,21 @@ private fun BatchImportDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "每行一个单词（或逗号分隔），也支持「单词 + Tab + 释义」。内置 4.1 万离线词库将自动补全音标、释义与考纲标签。",
+                    text = "每行一个单词（支持英/日/韩/德/西/法/葡/俄等 10 语种，也支持「单词 + Tab + 释义」）。已安装的离线词库将自动补全音标与释义。",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = group,
                     onValueChange = { group = it },
-                    label = { Text("导入到分组（选填，如：雅思核心）") },
+                    label = { Text("导入到分组（选填，如：JLPT N2 / 雅思核心）") },
                     singleLine = true
                 )
                 OutlinedTextField(
                     value = rawText,
                     onValueChange = { rawText = it },
-                    label = { Text("在此粘贴英文单词列表") },
-                    placeholder = { Text("serendipity\nubiquitous\nephemeral") },
+                    label = { Text("在此粘贴多语种单词列表") },
+                    placeholder = { Text("serendipity\n図書館\n도서관\nBibliothek") },
                     minLines = 5,
                     maxLines = 8
                 )
@@ -1355,4 +1428,288 @@ private fun BatchGroupDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MutualTranslatorSheetContent(
+    container: AppContainer,
+    settings: AppSettings,
+    onSavedWord: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var srcLang by remember { mutableStateOf(AppLanguage.AUTO) }
+    var tgtLang by remember { mutableStateOf(AppLanguage.fromCode(settings.targetLanguage.ifBlank { "zh" })) }
+    var inputText by remember { mutableStateOf("") }
+    var isTranslating by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<TranslationResult?>(null) }
+    var isSaved by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("十语种自由互译台", style = MaterialTheme.typography.titleLarge)
+            IconButton(
+                onClick = {
+                    if (srcLang != AppLanguage.AUTO) {
+                        val tmp = srcLang
+                        srcLang = tgtLang
+                        tgtLang = tmp
+                    } else {
+                        srcLang = tgtLang
+                        tgtLang = if (tgtLang == AppLanguage.ZH) AppLanguage.EN else AppLanguage.ZH
+                    }
+                    result = null
+                }
+            ) {
+                Icon(Icons.Rounded.SwapHoriz, contentDescription = "交换源语种与目标语种", tint = MaterialTheme.colorScheme.primary)
+            }
+        }
+
+        // Source Language Chips
+        Text("源语种：${srcLang.label}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            (listOf(AppLanguage.AUTO) + AppLanguage.READING_LANGUAGES).forEach { lang ->
+                FilterChip(
+                    selected = srcLang == lang,
+                    onClick = { srcLang = lang },
+                    label = { Text(lang.label, fontSize = 12.sp) }
+                )
+            }
+        }
+
+        // Target Language Chips
+        Text("译入语种：${tgtLang.label}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AppLanguage.TARGET_LANGUAGES.forEach { lang ->
+                FilterChip(
+                    selected = tgtLang == lang,
+                    onClick = { tgtLang = lang },
+                    label = { Text(lang.label, fontSize = 12.sp) }
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = inputText,
+            onValueChange = {
+                inputText = it
+                isSaved = false
+            },
+            label = { Text("输入单词、短语或长句（支持日/韩/德/西/法/葡/意/俄/英/中）") },
+            minLines = 3,
+            maxLines = 6,
+            trailingIcon = {
+                if (inputText.isNotEmpty()) {
+                    IconButton(onClick = {
+                        inputText = ""
+                        result = null
+                    }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "清空")
+                    }
+                }
+            },
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    if (inputText.isNotBlank()) {
+                        container.ttsManager.speak(
+                            text = inputText,
+                            accent = settings.ttsAccent,
+                            speed = settings.ttsSpeed,
+                            preferHumanVoice = settings.preferHumanVoice,
+                            langCode = srcLang.code
+                        )
+                    }
+                },
+                enabled = inputText.isNotBlank(),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f).height(46.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("朗读原文")
+            }
+
+            Button(
+                onClick = {
+                    val q = inputText.trim()
+                    if (q.isEmpty()) return@Button
+                    scope.launch {
+                        isTranslating = true
+                        val res = container.translationService.translateSelection(
+                            rawText = q,
+                            contextSentence = q,
+                            settings = settings,
+                            sourceLang = srcLang,
+                            targetLang = tgtLang
+                        )
+                        result = res
+                        isSaved = container.vocabRepo.findSavedWord(res.displayWord, res.lemma) != null
+                        isTranslating = false
+                    }
+                },
+                enabled = inputText.isNotBlank() && !isTranslating,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1.5f).height(46.dp)
+            ) {
+                if (isTranslating) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("互译中...")
+                } else {
+                    Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("立即互译", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        result?.let { res ->
+            val detectedSrc = AppLanguage.fromCode(res.sourceLanguage)
+            val resolvedTgt = AppLanguage.fromCode(res.targetLanguage)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${detectedSrc.label} → ${resolvedTgt.label}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (res.chineseMeaning.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        val firstLine = res.chineseMeaning.lineSequence().firstOrNull().orEmpty()
+                                            .replace(Regex("^\\[[^\\]]+\\]\\s*|^[a-zA-Z]+\\.\\s*"), "")
+                                        container.ttsManager.speak(
+                                            text = firstLine,
+                                            accent = settings.ttsAccent,
+                                            speed = settings.ttsSpeed,
+                                            preferHumanVoice = settings.preferHumanVoice,
+                                            langCode = resolvedTgt.code
+                                        )
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.VolumeUp,
+                                        contentDescription = "朗读译文",
+                                        modifier = Modifier.size(17.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            if (!res.isPhrase || res.query.length <= 36) {
+                                TextButton(
+                                    enabled = !isSaved && res.chineseMeaning.isNotBlank(),
+                                    onClick = {
+                                        scope.launch {
+                                            val saved = container.vocabRepo.saveFromTranslation(
+                                                result = res,
+                                                contextSentence = "",
+                                                bookId = "",
+                                                bookTitle = "多语互译台"
+                                            )
+                                            isSaved = true
+                                            onSavedWord(saved.word)
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(if (isSaved) "✓ 已收录" else "+ 记入单词本", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    if (res.bestPhonetic.isNotBlank()) {
+                        Text(
+                            text = "/${res.bestPhonetic}/",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (res.formNote.isNotBlank()) {
+                        Text(
+                            text = "词形还原：${res.formNote}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    if (!res.error.isNullOrBlank()) {
+                        Text(
+                            text = res.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    if (res.chineseMeaning.isNotBlank()) {
+                        Text(
+                            text = res.chineseMeaning,
+                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 23.sp),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    if (res.englishDef.isNotBlank()) {
+                        Text(
+                            text = res.englishDef,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (res.sourceLabel.isNotBlank()) {
+                        Text(
+                            text = res.sourceLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

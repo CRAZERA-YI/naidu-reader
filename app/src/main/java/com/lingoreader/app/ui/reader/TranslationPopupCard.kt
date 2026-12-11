@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lingoreader.app.data.model.AppLanguage
 import com.lingoreader.app.data.model.CollinsSense
 import com.lingoreader.app.data.model.ExampleSentence
 import com.lingoreader.app.data.model.SenseGroup
@@ -246,10 +247,12 @@ fun TranslationPopupCard(
 
             Spacer(Modifier.height(8.dp))
 
-            // Dual Human-Voice Audio Row: US (美) + UK (英)
+            // Multilingual Human-Voice Audio Row: Dual US/UK for English, Native Voice + Direction Badge for other languages
             val audioTarget = result?.displayWord?.ifBlank { state.query } ?: state.query
             val usPhonetic = result?.phoneticUs.orEmpty()
             val ukPhonetic = result?.phoneticUk.orEmpty()
+            val srcLang = AppLanguage.fromCode(result?.sourceLanguage)
+            val tgtLang = AppLanguage.fromCode(result?.targetLanguage ?: "zh")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -257,21 +260,35 @@ fun TranslationPopupCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val usTag = "head_us_${audioTarget.lowercase()}"
-                val ukTag = "head_uk_${audioTarget.lowercase()}"
+                if (srcLang == AppLanguage.EN) {
+                    val usTag = "head_us_${audioTarget.lowercase()}"
+                    val ukTag = "head_uk_${audioTarget.lowercase()}"
 
-                VoicePill(
-                    accentLabel = "美",
-                    phonetic = usPhonetic,
-                    isPlaying = playingAudioTag == usTag,
-                    onClick = { onSpeak(audioTarget, "US", usTag) }
-                )
-                VoicePill(
-                    accentLabel = "英",
-                    phonetic = ukPhonetic.ifBlank { usPhonetic },
-                    isPlaying = playingAudioTag == ukTag,
-                    onClick = { onSpeak(audioTarget, "UK", ukTag) }
-                )
+                    VoicePill(
+                        accentLabel = "美",
+                        phonetic = usPhonetic,
+                        isPlaying = playingAudioTag == usTag,
+                        onClick = { onSpeak(audioTarget, "US", usTag) }
+                    )
+                    VoicePill(
+                        accentLabel = "英",
+                        phonetic = ukPhonetic.ifBlank { usPhonetic },
+                        isPlaying = playingAudioTag == ukTag,
+                        onClick = { onSpeak(audioTarget, "UK", ukTag) }
+                    )
+                } else {
+                    val nativeTag = "head_${srcLang.code}_${audioTarget.lowercase()}"
+                    VoicePill(
+                        accentLabel = srcLang.badge,
+                        phonetic = result?.bestPhonetic.orEmpty(),
+                        isPlaying = playingAudioTag == nativeTag,
+                        onClick = { onSpeak(audioTarget, srcLang.code, nativeTag) }
+                    )
+                }
+
+                if (srcLang != AppLanguage.EN || tgtLang != AppLanguage.ZH) {
+                    BadgePill(text = "${srcLang.badge} → ${tgtLang.badge}", highlight = false)
+                }
 
                 if (state.isEnrichingOnline) {
                     Row(
@@ -541,8 +558,9 @@ private fun OverviewTabContent(
         }
     }
 
-    // 6. English-English definitions (when no senseGroups/Collins yet or offline)
+    // 6. English-English or Auxiliary Bridge definitions (when no senseGroups/Collins yet or offline)
     if (result.englishDef.isNotBlank() && result.senseGroups.isEmpty()) {
+        val defHeading = if (AppLanguage.fromCode(result.sourceLanguage) == AppLanguage.EN) "英英释义" else "辅助双解 / 英译对照"
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
@@ -551,7 +569,7 @@ private fun OverviewTabContent(
         ) {
             Column(modifier = Modifier.padding(11.dp)) {
                 Text(
-                    text = "英英释义",
+                    text = defHeading,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1119,8 +1137,9 @@ private fun VoicePill(
             )
             if (phonetic.isNotBlank()) {
                 Spacer(Modifier.width(5.dp))
+                val formattedPhone = if (phonetic.startsWith("/") || phonetic.startsWith("[")) phonetic else "/$phonetic/"
                 Text(
-                    text = "/$phonetic/",
+                    text = formattedPhone,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -1138,7 +1157,8 @@ private fun VoicePill(
 
 @Composable
 private fun FormattedMeaningLine(line: String) {
-    val match = Regex("""^([a-zA-Z]{1,6}\.(?:&[a-zA-Z]{1,4}\.)?)\s+(.*)$""").matchEntire(line.trim())
+    val trimmed = line.trim()
+    val match = Regex("""^(\[[^\]]{1,8}\]|[a-zA-Z]{1,6}\.(?:&[a-zA-Z]{1,4}\.)?)\s+(.*)$""").matchEntire(trimmed)
     if (match != null) {
         Row(verticalAlignment = Alignment.Top) {
             Surface(

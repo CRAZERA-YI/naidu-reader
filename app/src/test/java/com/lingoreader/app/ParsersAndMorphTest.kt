@@ -1,8 +1,10 @@
 package com.lingoreader.app
 
+import com.lingoreader.app.data.model.AppLanguage
 import com.lingoreader.app.parser.EpubParser
 import com.lingoreader.app.parser.MarkdownParser
 import com.lingoreader.app.parser.TxtParser
+import com.lingoreader.app.translation.LanguageSupport
 import com.lingoreader.app.translation.OfflineDictionary
 import com.lingoreader.app.translation.OnlineTranslator
 import org.junit.Assert.assertEquals
@@ -154,5 +156,94 @@ class ParsersAndMorphTest {
         assertEquals("charger", parsed.relatedWords[0].words[0].word)
         assertEquals(1, parsed.examples.size)
         assertTrue(parsed.isRichLoaded)
+    }
+
+    @Test
+    fun multilingualAutoDetectionCoversAll10Languages() {
+        assertEquals(
+            AppLanguage.EN,
+            LanguageSupport.detectLanguage("The quick brown fox jumps over the lazy dog and they have their books.")
+        )
+        assertEquals(
+            AppLanguage.ZH,
+            LanguageSupport.detectLanguage("今天我们在图书馆里安静地阅读一本非常有趣的小说。")
+        )
+        assertEquals(
+            AppLanguage.JA,
+            LanguageSupport.detectLanguage("私は毎日図書館で日本の小説を読みます。")
+        )
+        assertEquals(
+            AppLanguage.KO,
+            LanguageSupport.detectLanguage("오늘 도서관에서 재미있는 한국어 소설을 읽었습니다.")
+        )
+        assertEquals(
+            AppLanguage.DE,
+            LanguageSupport.detectLanguage("Ich habe das Buch in der großen Bibliothek für meine Freunde gefunden und nicht vergessen.")
+        )
+        assertEquals(
+            AppLanguage.ES,
+            LanguageSupport.detectLanguage("¿Dónde están los libros que compramos para una biblioteca más grande?")
+        )
+        assertEquals(
+            AppLanguage.FR,
+            LanguageSupport.detectLanguage("C'est dans la bibliothèque que nous avons trouvé les livres pour l'amour de la lecture.")
+        )
+        assertEquals(
+            AppLanguage.PT,
+            LanguageSupport.detectLanguage("Não temos informações suficientes sobre os livros que estão na biblioteca também.")
+        )
+        assertEquals(
+            AppLanguage.IT,
+            LanguageSupport.detectLanguage("Questo libro non è nella biblioteca della città, ma anche gli studenti sono qui.")
+        )
+        assertEquals(
+            AppLanguage.RU,
+            LanguageSupport.detectLanguage("Сегодня мы читали очень интересную книгу в большой городской библиотеке.")
+        )
+    }
+
+    @Test
+    fun multilingualMorphologyRestoresBaseFormsAcrossLanguages() {
+        // Japanese: Ichidan, Godan, I-adjective, Irregular te-form
+        val jaEat = LanguageSupport.generateMorphCandidates("食べました", AppLanguage.JA).map { it.first }
+        assertTrue("食べる" in jaEat)
+        val jaRead = LanguageSupport.generateMorphCandidates("読みます", AppLanguage.JA).map { it.first }
+        assertTrue("読む" in jaRead)
+        val jaNeg = LanguageSupport.generateMorphCandidates("読まない", AppLanguage.JA).map { it.first }
+        assertTrue("読む" in jaNeg)
+        val jaAdj = LanguageSupport.generateMorphCandidates("美しかった", AppLanguage.JA).map { it.first }
+        assertTrue("美しい" in jaAdj)
+        val jaGo = LanguageSupport.generateMorphCandidates("行って", AppLanguage.JA).map { it.first }
+        assertTrue("行く" in jaGo)
+
+        // Korean: particle stripping & ~하다 verb restoration
+        val koNoun = LanguageSupport.generateMorphCandidates("도서관에서", AppLanguage.KO).map { it.first }
+        assertTrue("도서관" in koNoun)
+        val koVerb = LanguageSupport.generateMorphCandidates("공부했어요", AppLanguage.KO).map { it.first }
+        assertTrue("공부하다" in koVerb)
+
+        // German: umlaut plural & ge...t past participle
+        val deNoun = LanguageSupport.generateMorphCandidates("Bücher", AppLanguage.DE).map { it.first }
+        assertTrue("buch" in deNoun)
+        val dePart = LanguageSupport.generateMorphCandidates("gemacht", AppLanguage.DE).map { it.first }
+        assertTrue("machen" in dePart)
+
+        // French: elision l' & verb conjugation & -aux plural
+        val frElision = LanguageSupport.generateMorphCandidates("l'amour", AppLanguage.FR).map { it.first }
+        assertTrue("amour" in frElision)
+        val frVerb = LanguageSupport.generateMorphCandidates("parlaient", AppLanguage.FR).map { it.first }
+        assertTrue("parler" in frVerb)
+        val frPlural = LanguageSupport.generateMorphCandidates("chevaux", AppLanguage.FR).map { it.first }
+        assertTrue("cheval" in frPlural)
+
+        // Spanish & Portuguese & Italian & Russian
+        val esVerb = LanguageSupport.generateMorphCandidates("hablando", AppLanguage.ES).map { it.first }
+        assertTrue("hablar" in esVerb)
+        val ptPlural = LanguageSupport.generateMorphCandidates("informações", AppLanguage.PT).map { it.first }
+        assertTrue("informação" in ptPlural)
+        val itElision = LanguageSupport.generateMorphCandidates("dell'acqua", AppLanguage.IT).map { it.first }
+        assertTrue("acqua" in itElision)
+        val ruCase = LanguageSupport.generateMorphCandidates("книгами", AppLanguage.RU).map { it.first }
+        assertTrue("книга" in ruCase)
     }
 }

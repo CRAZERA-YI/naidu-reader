@@ -2,6 +2,56 @@ package com.lingoreader.app.data.model
 
 import androidx.compose.runtime.Immutable
 
+enum class AppLanguage(
+    val code: String,
+    val label: String,
+    val nativeName: String,
+    val badge: String,
+    val youdaoCode: String,
+    val googleCode: String,
+    val bcp47: String,
+    val isDownloadablePack: Boolean,
+    val packDesc: String = ""
+) {
+    AUTO("auto", "自动识别", "Auto", "AUTO", "auto", "auto", "en-US", false),
+    ZH("zh", "简体中文", "简体中文", "中文", "zh-CHS", "zh-CN", "zh-CN", false, "母语与汉英互译"),
+    EN("en", "英语", "English", "EN", "en", "en", "en-US", false, "内置 4.1 万词离线词库"),
+    JA("ja", "日语", "日本語", "日语", "jap", "ja", "ja-JP", true, "假名/汉字词条 + 五段一段活用还原"),
+    KO("ko", "韩语", "한국어", "韩语", "ko", "ko", "ko-KR", true, "韩文核心词汇 + 汉字词/助词词尾解析"),
+    DE("de", "德语", "Deutsch", "DE", "de", "de", "de-DE", true, "德语核心词条 + 名词词性/变音复数"),
+    ES("es", "西班牙语", "Español", "ES", "es", "es", "es-ES", true, "西语核心词条 + 常见动词变位还原"),
+    FR("fr", "法语", "Français", "FR", "fr", "fr", "fr-FR", true, "法语核心词条 + 省音缩合与变位还原"),
+    PT("pt", "葡萄牙语", "Português", "PT", "pt", "pt", "pt-BR", true, "葡语核心词条 + 常见词尾与变位还原"),
+    IT("it", "意大利语", "Italiano", "IT", "it", "it", "it-IT", true, "意语核心词条 + 省音与词形还原"),
+    RU("ru", "俄语", "Русский", "RU", "ru", "ru", "ru-RU", true, "俄语核心词条 + 变格词尾还原");
+
+    companion object {
+        val READING_LANGUAGES: List<AppLanguage> = entries.filter { it != AUTO }
+        val TARGET_LANGUAGES: List<AppLanguage> = listOf(ZH, EN, JA, KO, DE, ES, FR, PT, IT, RU)
+        val DOWNLOADABLE_PACKS: List<AppLanguage> = entries.filter { it.isDownloadablePack }
+
+        fun fromCode(code: String?): AppLanguage {
+            if (code.isNullOrBlank()) return EN
+            val norm = code.trim().lowercase()
+            return entries.find {
+                it.code == norm || it.googleCode.lowercase() == norm || it.bcp47.lowercase() == norm
+            } ?: when {
+                norm.startsWith("zh") -> ZH
+                norm.startsWith("ja") || norm == "jp" -> JA
+                norm.startsWith("ko") || norm == "kr" -> KO
+                norm.startsWith("de") -> DE
+                norm.startsWith("es") -> ES
+                norm.startsWith("fr") -> FR
+                norm.startsWith("pt") -> PT
+                norm.startsWith("it") -> IT
+                norm.startsWith("ru") -> RU
+                norm.startsWith("en") -> EN
+                else -> EN
+            }
+        }
+    }
+}
+
 enum class BookFormat(val label: String, val extension: String) {
     TXT("TXT", "txt"),
     MD("MD", "md"),
@@ -33,7 +83,8 @@ data class Book(
     val scrollProgress: Float = 0f,
     val fileSize: Long = 0L,
     val addedAt: Long = System.currentTimeMillis(),
-    val lastReadAt: Long = 0L
+    val lastReadAt: Long = 0L,
+    val language: String = "en"
 ) {
     val overallProgress: Float
         get() {
@@ -97,7 +148,8 @@ data class VocabWord(
     val nextReviewAt: Long = System.currentTimeMillis(),
     val reviewCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val language: String = "en"
 ) {
     val isMastered: Boolean
         get() = repetitions >= 3 && intervalDays >= 14
@@ -152,8 +204,8 @@ enum class VocabSortMode(val label: String) {
 
 enum class VocabMaskMode(val label: String) {
     NONE("正常显示"),
-    HIDE_MEANING("遮中文"),
-    HIDE_WORD("遮英文")
+    HIDE_MEANING("遮释义"),
+    HIDE_WORD("遮单词")
 }
 
 enum class ReviewMode(val id: String, val label: String, val desc: String) {
@@ -272,7 +324,9 @@ data class TranslationResult(
     val isRichLoaded: Boolean = false,
     val sourceLabel: String = "",
     val aiExplanation: String = "",
-    val error: String? = null
+    val error: String? = null,
+    val sourceLanguage: String = "en",
+    val targetLanguage: String = "zh"
 ) {
     val bestPhonetic: String
         get() = phoneticUs.ifBlank { phoneticUk }
@@ -355,5 +409,7 @@ data class AppSettings(
     val aiEnabled: Boolean = false,
     val aiBaseUrl: String = "https://api.deepseek.com/v1",
     val aiApiKey: String = "",
-    val aiModel: String = "deepseek-chat"
+    val aiModel: String = "deepseek-chat",
+    val defaultSourceLang: String = "auto",
+    val targetLanguage: String = "zh"
 )

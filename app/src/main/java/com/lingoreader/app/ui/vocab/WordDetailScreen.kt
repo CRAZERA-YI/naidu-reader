@@ -70,6 +70,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lingoreader.app.AppContainer
+import com.lingoreader.app.data.model.AppLanguage
 import com.lingoreader.app.data.model.AppSettings
 import com.lingoreader.app.data.model.TranslationResult
 import com.lingoreader.app.data.model.VocabContext
@@ -107,15 +108,17 @@ fun WordDetailScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     // Load full rich dictionary (cached first, then online enrichment if needed)
-    LaunchedEffect(word?.id, word?.word) {
+    LaunchedEffect(word?.id, word?.word, word?.language, settings.targetLanguage) {
         val w = word ?: return@LaunchedEffect
-        val fast = container.translationService.lookupWordFast(w.word)
+        val srcLang = AppLanguage.fromCode(w.language)
+        val tgtLang = AppLanguage.fromCode(settings.targetLanguage.ifBlank { "zh" })
+        val fast = container.translationService.lookupWordFast(w.word, srcLang, tgtLang)
         if (fast != null) {
             richDict = fast
         }
         if (fast == null || !fast.isRichLoaded) {
             isLoadingRich = true
-            val online = container.translationService.lookupWordOnline(w.word, fast)
+            val online = container.translationService.lookupWordOnline(w.word, fast, srcLang, tgtLang)
             richDict = online
             isLoadingRich = false
         }
@@ -141,13 +144,16 @@ fun WordDetailScreen(
         return
     }
 
+    val wordLang = AppLanguage.fromCode(word.language)
+
     fun speak(text: String, accent: String, tag: String) {
         container.ttsManager.speak(
             text = text,
             accent = accent,
             speed = settings.ttsSpeed,
             preferHumanVoice = settings.preferHumanVoice,
-            tag = tag
+            tag = tag,
+            langCode = word.language
         )
     }
 
@@ -219,7 +225,7 @@ fun WordDetailScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
 
-                    // US & UK Real-Human Pronunciation Pills
+                    // Multilingual Real-Human Pronunciation Pills
                     val usPhone = richDict?.phoneticUs?.ifBlank { word.phonetic } ?: word.phonetic
                     val ukPhone = richDict?.phoneticUk?.ifBlank { word.phoneticUk } ?: word.phoneticUk
                     Row(
@@ -229,10 +235,17 @@ fun WordDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val usTag = "det_us_${word.id}"
-                        val ukTag = "det_uk_${word.id}"
-                        DetailVoiceChip("美", usPhone, playingTag == usTag) { speak(word.word, "US", usTag) }
-                        DetailVoiceChip("英", ukPhone.ifBlank { usPhone }, playingTag == ukTag) { speak(word.word, "UK", ukTag) }
+                        if (wordLang == AppLanguage.EN) {
+                            val usTag = "det_us_${word.id}"
+                            val ukTag = "det_uk_${word.id}"
+                            DetailVoiceChip("美", usPhone, playingTag == usTag) { speak(word.word, "US", usTag) }
+                            DetailVoiceChip("英", ukPhone.ifBlank { usPhone }, playingTag == ukTag) { speak(word.word, "UK", ukTag) }
+                        } else {
+                            val nativeTag = "det_${wordLang.code}_${word.id}"
+                            DetailVoiceChip(wordLang.badge, usPhone, playingTag == nativeTag) {
+                                speak(word.word, wordLang.code, nativeTag)
+                            }
+                        }
                         if (isLoadingRich) {
                             CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
                         }
@@ -250,6 +263,9 @@ fun WordDetailScreen(
                             else -> "已掌握"
                         }
                         SmallInfoChip(masteryText, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+                        if (wordLang != AppLanguage.EN) {
+                            SmallInfoChip(wordLang.label, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                        }
                         if (word.isStubborn) {
                             SmallInfoChip("高频顽固词", Color(0xFFFCE8E6), Color(0xFFB3261E))
                         }

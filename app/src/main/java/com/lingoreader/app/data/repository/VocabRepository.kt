@@ -11,6 +11,7 @@ import com.lingoreader.app.data.model.VocabContext
 import com.lingoreader.app.data.model.VocabWord
 import com.lingoreader.app.data.sm2.Sm2Scheduler
 import com.lingoreader.app.data.sm2.StudyStatsCalculator
+import com.lingoreader.app.translation.LanguageSupport
 import com.lingoreader.app.translation.OfflineDictionary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,9 +79,12 @@ class VocabRepository(
         val existing = db.findVocabByWordOrLemma(targetWord, result.lemma)
         val now = System.currentTimeMillis()
         val cleanSentence = contextSentence.trim()
-        val surfaceLower = OfflineDictionary.cleanQuery(result.query.ifBlank { result.displayWord })
+        val wordLang = result.sourceLanguage.trim().lowercase().ifBlank {
+            LanguageSupport.detectLanguage(targetWord).code
+        }
+        val surfaceLower = LanguageSupport.cleanWord(result.query.ifBlank { result.displayWord })
             .lowercase()
-            .takeIf { it.length >= 2 }
+            .takeIf { it.isNotEmpty() }
 
         val newContext = if (cleanSentence.isNotBlank() || surfaceLower != null) {
             VocabContext(
@@ -118,6 +122,7 @@ class VocabRepository(
                 chapterIndex = if (existing.chapterIndex >= 0) existing.chapterIndex else chapterIndex,
                 contexts = mergedContexts,
                 encounterCount = if (incrementEncounter) existing.encounterCount + 1 else existing.encounterCount,
+                language = wordLang.ifBlank { existing.language },
                 updatedAt = now
             )
         } else {
@@ -139,7 +144,8 @@ class VocabRepository(
                 encounterCount = 1,
                 nextReviewAt = now,
                 createdAt = now,
-                updatedAt = now
+                updatedAt = now,
+                language = wordLang
             )
         }
         val id = db.upsertVocab(toSave)
@@ -163,7 +169,7 @@ class VocabRepository(
         val existing = db.findVocabByWordOrLemma(word, lemma) ?: return@withContext
         val now = System.currentTimeMillis()
         val cleanSentence = contextSentence.trim()
-        val surfaceLower = OfflineDictionary.cleanQuery(word).lowercase().takeIf { it.length >= 2 }
+        val surfaceLower = LanguageSupport.cleanWord(word).lowercase().takeIf { it.isNotEmpty() }
         val newCtx = if (cleanSentence.isNotBlank() || surfaceLower != null) {
             VocabContext(
                 sentence = cleanSentence,
@@ -194,11 +200,15 @@ class VocabRepository(
         meaning: String,
         contextSentence: String,
         note: String,
-        customGroup: String = ""
+        customGroup: String = "",
+        language: String = ""
     ) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val clean = word.trim()
         if (clean.isEmpty()) return@withContext
+        val resolvedLang = language.trim().lowercase().ifBlank {
+            LanguageSupport.detectLanguage(clean).code
+        }
         val existing = db.findVocabByWordOrLemma(clean)
         val cleanSent = contextSentence.trim()
         val ctx = if (cleanSent.isNotBlank()) listOf(VocabContext(sentence = cleanSent, addedAt = now)) else emptyList()
@@ -218,7 +228,8 @@ class VocabRepository(
                 note = note.trim(),
                 nextReviewAt = now,
                 createdAt = now,
-                updatedAt = now
+                updatedAt = now,
+                language = resolvedLang
             )
         )
         refresh()
@@ -269,12 +280,22 @@ class VocabRepository(
             }
 
             for ((rawWord, manualMeaning) in entriesToProcess) {
-                val cleaned = OfflineDictionary.cleanQuery(rawWord)
-                if (cleaned.length < 2 || !cleaned.any { it.isLetter() }) {
+                val cleaned = LanguageSupport.cleanWord(rawWord)
+                if (cleaned.isEmpty() || !cleaned.any { it.isLetter() }) {
                     skipped++
                     continue
                 }
-                val dictHit = offlineDictionary.lookup(cleaned)
+                val detectedLang = LanguageSupport.detectLanguage(cleaned)
+                if (cleaned.length < 2 && detectedLang !in listOf(
+                        com.lingoreader.app.data.model.AppLanguage.JA,
+                        com.lingoreader.app.data.model.AppLanguage.KO,
+                        com.lingoreader.app.data.model.AppLanguage.ZH
+                    )
+                ) {
+                    skipped++
+                    continue
+                }
+                val dictHit = offlineDictionary.lookup(cleaned, detectedLang)
                 val canonicalWord = dictHit?.lemma?.ifBlank { dictHit.displayWord } ?: cleaned
                 val existing = db.findVocabByWordOrLemma(canonicalWord, dictHit?.lemma.orEmpty())
 
@@ -302,7 +323,8 @@ class VocabRepository(
                         customGroup = groupName.trim(),
                         nextReviewAt = now,
                         createdAt = now,
-                        updatedAt = now
+                        updatedAt = now,
+                        language = detectedLang.code
                     )
                 )
                 added++
@@ -443,27 +465,51 @@ class VocabRepository(
      * - second: other actively learning words (soft subtle highlight)
      * Mastered words are intentionally omitted to keep pages clean as vocabulary grows.
      */
-    fun getGradedHighlightWordSets(all: List<VocabWord> = _words.value): GradedHighlightData {
+    fun getGradedHighlightWordSets(
+        all: List<VocabWord> = _words.value,
+        bookLanguage: String? = null
+    ): GradedHighlightData {
         val now = System.currentTimeMillis()
         val dueOrStubborn = HashSet<String>()
         val learning = HashSet<String>()
         val duePhraseSet = LinkedHashSet<String>()
         val learningPhraseSet = LinkedHashSet<String>()
 
+        fun isValidHighlightToken(s: String): Boolean {
+            if (s.length >= 2) return true
+            if (s.length == 1) {
+                val c = s[0].code
+                return c in 0x4E00..0x9FFF || c in 0xAC00..0xD7AF
+            }
+            return false
+        }
+
         fun addCandidate(
             wordSet: MutableSet<String>,
             phraseSet: MutableSet<String>,
-            raw: String
+            raw: String,
+            langCode: String
         ) {
-            val cleaned = OfflineDictionary.cleanQuery(raw).lowercase().replace(Regex("\\s+"), " ")
-            if (cleaned.length < 2) return
-            if (cleaned.contains(' ')) {
-                if (cleaned.split(' ').size <= 6) {
-                    phraseSet.add(cleaned)
+            val cleaned = LanguageSupport.cleanWord(raw).lowercase().replace(Regex("\\s+"), " ")
+            if (!isValidHighlightToken(cleaned)) return
+            val cjkCompound = langCode in listOf("ja", "zh") && cleaned.length >= 2
+            if (cleaned.contains(' ') || cjkCompound) {
+                if (cleaned.contains(' ')) {
+                    if (cleaned.split(' ').size <= 6) {
+                        phraseSet.add(cleaned)
+                    }
+                } else {
+                    // CJK / Japanese words: add BOTH to wordSet (for Intl.Segmenter exact match)
+                    // AND phraseSet (when >= 3 chars, so multi-segment idioms like 一期一会 always underline!)
+                    wordSet.add(cleaned)
+                    offlineDictionary?.getSafeInflections(cleaned, langCode)?.let { wordSet.addAll(it) }
+                    if (cleaned.length in 3..8) {
+                        phraseSet.add(cleaned)
+                    }
                 }
             } else {
                 wordSet.add(cleaned)
-                offlineDictionary?.getSafeInflections(cleaned)?.let { wordSet.addAll(it) }
+                offlineDictionary?.getSafeInflections(cleaned, langCode)?.let { wordSet.addAll(it) }
             }
         }
 
@@ -472,20 +518,26 @@ class VocabRepository(
             phraseSet: MutableSet<String>,
             w: VocabWord
         ) {
-            addCandidate(wordSet, phraseSet, w.wordLower)
+            addCandidate(wordSet, phraseSet, w.wordLower, w.language)
             if (w.lemma.isNotBlank()) {
-                addCandidate(wordSet, phraseSet, w.lemma)
+                addCandidate(wordSet, phraseSet, w.lemma, w.language)
             }
             for (ctx in w.contexts) {
                 val sw = ctx.surfaceWord
                 if (!sw.isNullOrBlank()) {
-                    addCandidate(wordSet, phraseSet, sw)
+                    addCandidate(wordSet, phraseSet, sw, w.language)
                 }
             }
         }
 
         for (w in all) {
             if (w.isMastered) continue
+            if (!bookLanguage.isNullOrBlank() && w.language.isNotBlank() && w.language != bookLanguage && w.bookId.isNotBlank()) {
+                // Still allow cross-language loanwords if same alphabet, otherwise skip unrelated scripts for extra DOM speed
+                val sameCjkOrLatin = (bookLanguage in listOf("ja", "zh") && w.language in listOf("ja", "zh")) ||
+                    (bookLanguage !in listOf("ja", "ko", "zh", "ru") && w.language !in listOf("ja", "ko", "zh", "ru"))
+                if (!sameCjkOrLatin) continue
+            }
             if (w.isDue(now) || w.isStubborn) {
                 addVocabEntry(dueOrStubborn, duePhraseSet, w)
             } else {
@@ -561,7 +613,11 @@ class VocabRepository(
     }
 
     private fun mergeContexts(existing: List<VocabContext>, added: VocabContext?): List<VocabContext> {
-        if (added == null || added.sentence.isBlank()) return existing
+        if (added == null || (added.sentence.isBlank() && added.surfaceWord.isNullOrBlank())) return existing
+        if (added.sentence.isBlank()) {
+            val hasSurface = existing.any { it.surfaceWord == added.surfaceWord }
+            return if (hasSurface) existing else (listOf(added) + existing).take(12)
+        }
         val normNew = added.sentence.trim().lowercase()
         val alreadyExists = existing.any { it.sentence.trim().lowercase() == normNew }
         return if (alreadyExists) {

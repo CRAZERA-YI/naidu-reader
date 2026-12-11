@@ -67,6 +67,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lingoreader.app.AppContainer
+import com.lingoreader.app.data.model.AppLanguage
 import com.lingoreader.app.data.model.AppSettings
 import com.lingoreader.app.data.model.ReviewMode
 import com.lingoreader.app.data.model.ReviewRating
@@ -124,12 +125,13 @@ fun ReviewScreen(
     var spellingSubmitted by remember { mutableStateOf(false) }
     var spellingHintChars by remember { mutableIntStateOf(0) }
 
-    fun speak(text: String, accent: String = settings.ttsAccent) {
+    fun speak(text: String, accent: String = settings.ttsAccent, langCode: String = "auto") {
         container.ttsManager.speak(
             text = text,
             accent = accent,
             speed = settings.ttsSpeed,
-            preferHumanVoice = settings.preferHumanVoice
+            preferHumanVoice = settings.preferHumanVoice,
+            langCode = langCode
         )
     }
 
@@ -176,7 +178,7 @@ fun ReviewScreen(
             spellingHintChars = 0
             if (mode == ReviewMode.LISTENING || mode == ReviewMode.SPELLING) {
                 delay(180)
-                speak(currentWord.word)
+                speak(currentWord.word, langCode = currentWord.language)
             }
         }
     }
@@ -273,7 +275,7 @@ fun ReviewScreen(
                                 maskInContext = maskInContext,
                                 onToggleMask = { maskInContext = !maskInContext },
                                 onReveal = { revealed = true },
-                                onSpeak = ::speak,
+                                onSpeak = { txt, acc -> speak(txt, acc, currentWord.language) },
                                 onRate = { rating -> submitRating(currentWord, rating) }
                             )
                         }
@@ -286,7 +288,7 @@ fun ReviewScreen(
                                 hideWordUntilAnswered = false,
                                 choices = choices,
                                 selectedChoice = selectedChoice,
-                                onSpeak = ::speak,
+                                onSpeak = { txt, acc -> speak(txt, acc, currentWord.language) },
                                 onSelectChoice = { choice ->
                                     if (selectedChoice != null) return@MeaningChoiceQuizView
                                     selectedChoice = choice
@@ -307,7 +309,7 @@ fun ReviewScreen(
                                 hideWordUntilAnswered = true,
                                 choices = choices,
                                 selectedChoice = selectedChoice,
-                                onSpeak = ::speak,
+                                onSpeak = { txt, acc -> speak(txt, acc, currentWord.language) },
                                 onSelectChoice = { choice ->
                                     if (selectedChoice != null) return@MeaningChoiceQuizView
                                     selectedChoice = choice
@@ -326,7 +328,7 @@ fun ReviewScreen(
                                 submitted = spellingSubmitted,
                                 hintChars = spellingHintChars,
                                 onInputChange = { spellingInput = it },
-                                onSpeak = ::speak,
+                                onSpeak = { txt, acc -> speak(txt, acc, currentWord.language) },
                                 onHint = {
                                     val target = currentWord.word.trim()
                                     val nextLen = (spellingHintChars + 1).coerceAtMost(target.length)
@@ -352,12 +354,12 @@ fun ReviewScreen(
                                 word = currentWord,
                                 choices = wordChoices,
                                 selectedChoice = selectedChoice,
-                                onSpeak = ::speak,
+                                onSpeak = { txt, acc -> speak(txt, acc, currentWord.language) },
                                 onSelectChoice = { choice ->
                                     if (selectedChoice != null) return@ClozeContextView
                                     selectedChoice = choice
                                     val correct = choice.equals(currentWord.word.trim(), ignoreCase = true)
-                                    if (correct) speak(currentWord.word)
+                                    if (correct) speak(currentWord.word, langCode = currentWord.language)
                                     scope.launch {
                                         delay(900)
                                         submitRating(currentWord, if (correct) ReviewRating.GOOD else ReviewRating.AGAIN)
@@ -412,13 +414,18 @@ private fun FlashcardView(
                 )
                 Spacer(Modifier.height(10.dp))
 
-                // Dual US / UK Real-Human Pronunciation Pills
+                // Multilingual Real-Human Pronunciation Pills
+                val wLang = AppLanguage.fromCode(word.language)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ReviewVoiceBtn("美", word.phonetic) { onSpeak(word.word, "US") }
-                    ReviewVoiceBtn("英", word.phoneticUk.ifBlank { word.phonetic }) { onSpeak(word.word, "UK") }
+                    if (wLang == AppLanguage.EN) {
+                        ReviewVoiceBtn("美", word.phonetic) { onSpeak(word.word, "US") }
+                        ReviewVoiceBtn("英", word.phoneticUk.ifBlank { word.phonetic }) { onSpeak(word.word, "UK") }
+                    } else {
+                        ReviewVoiceBtn(wLang.badge, word.phonetic) { onSpeak(word.word, wLang.code) }
+                    }
                 }
 
                 val ctxSentence = word.allContexts.firstOrNull()?.sentence ?: word.contextSentence
@@ -559,6 +566,7 @@ private fun MeaningChoiceQuizView(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Spacer(Modifier.height(14.dp))
+                    val wLang = AppLanguage.fromCode(word.language)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Surface(
                             onClick = { onSpeak(word.word, "US") },
@@ -569,27 +577,34 @@ private fun MeaningChoiceQuizView(
                                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = "美音", tint = MaterialTheme.colorScheme.onPrimary)
+                                Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = "重播发音", tint = MaterialTheme.colorScheme.onPrimary)
                                 Spacer(Modifier.width(6.dp))
-                                Text("美音重播", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (wLang == AppLanguage.EN) "美音重播" else "${wLang.label}重播",
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
-                        Surface(
-                            onClick = { onSpeak(word.word, "UK") },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                        if (wLang == AppLanguage.EN) {
+                            Surface(
+                                onClick = { onSpeak(word.word, "UK") },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = "英音", tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                                Spacer(Modifier.width(6.dp))
-                                Text("英音", color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = "英音", tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("英音", color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
                 } else {
+                    val wLang = AppLanguage.fromCode(word.language)
                     Text(
                         text = word.word,
                         style = MaterialTheme.typography.headlineMedium.copy(fontSize = 28.sp),
@@ -597,8 +612,12 @@ private fun MeaningChoiceQuizView(
                     )
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ReviewVoiceBtn("美", word.phonetic) { onSpeak(word.word, "US") }
-                        ReviewVoiceBtn("英", word.phoneticUk.ifBlank { word.phonetic }) { onSpeak(word.word, "UK") }
+                        if (wLang == AppLanguage.EN) {
+                            ReviewVoiceBtn("美", word.phonetic) { onSpeak(word.word, "US") }
+                            ReviewVoiceBtn("英", word.phoneticUk.ifBlank { word.phonetic }) { onSpeak(word.word, "UK") }
+                        } else {
+                            ReviewVoiceBtn(wLang.badge, word.phonetic) { onSpeak(word.word, wLang.code) }
+                        }
                     }
                     if (word.contextSentence.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
@@ -682,9 +701,14 @@ private fun SpellingPracticeView(
             ) {
                 Text("听音看义 · 拼写默写", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
 
+                val spLang = AppLanguage.fromCode(word.language)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ReviewVoiceBtn("美", word.phonetic) { onSpeak(target, "US") }
-                    ReviewVoiceBtn("英", word.phoneticUk.ifBlank { word.phonetic }) { onSpeak(target, "UK") }
+                    if (spLang == AppLanguage.EN) {
+                        ReviewVoiceBtn("美", word.phonetic) { onSpeak(target, "US") }
+                        ReviewVoiceBtn("英", word.phoneticUk.ifBlank { word.phonetic }) { onSpeak(target, "UK") }
+                    } else {
+                        ReviewVoiceBtn(spLang.badge, word.phonetic) { onSpeak(target, spLang.code) }
+                    }
                 }
 
                 Text(
@@ -713,7 +737,7 @@ private fun SpellingPracticeView(
         OutlinedTextField(
             value = input,
             onValueChange = { if (!submitted) onInputChange(it) },
-            label = { Text("输入英文拼写 (${target.length} 字母)") },
+            label = { Text("输入${AppLanguage.fromCode(word.language).label}拼写 (${target.length} 字符)") },
             singleLine = true,
             enabled = !submitted,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),

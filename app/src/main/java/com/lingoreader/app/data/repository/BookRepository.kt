@@ -9,6 +9,7 @@ import com.lingoreader.app.data.model.BookFormat
 import com.lingoreader.app.data.model.ParsedBook
 import com.lingoreader.app.data.prefs.SettingsRepository
 import com.lingoreader.app.parser.BookParserFactory
+import com.lingoreader.app.translation.LanguageSupport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -84,6 +85,8 @@ class BookRepository(
 
             val fallbackTitle = displayName.substringBeforeLast('.').ifBlank { displayName }
             val parsed = BookParserFactory.parseFile(destFile, format, fallbackTitle)
+            val sampleHtml = parsed.chapters.take(2).joinToString(" ") { it.htmlContent.take(2000) }
+            val detectedLang = LanguageSupport.detectLanguage(sampleHtml).code
 
             val book = Book(
                 id = bookId,
@@ -97,12 +100,21 @@ class BookRepository(
                 scrollProgress = 0f,
                 fileSize = destFile.length(),
                 addedAt = System.currentTimeMillis(),
-                lastReadAt = 0L
+                lastReadAt = 0L,
+                language = detectedLang
             )
             db.upsertBook(book)
             parsedCache[book.id] = parsed
             refreshBooks()
             book
+        }
+    }
+
+    suspend fun updateBookLanguage(bookId: String, langCode: String) = withContext(Dispatchers.IO) {
+        val code = langCode.trim().lowercase().ifBlank { "en" }
+        db.updateBookLanguage(bookId, code)
+        _books.value = _books.value.map { b ->
+            if (b.id == bookId) b.copy(language = code) else b
         }
     }
 

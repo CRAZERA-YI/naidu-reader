@@ -48,6 +48,9 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -99,6 +102,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.google.gson.Gson
 import com.lingoreader.app.AppContainer
+import com.lingoreader.app.data.model.AppLanguage
 import com.lingoreader.app.data.model.AppSettings
 import com.lingoreader.app.data.model.Book
 import com.lingoreader.app.data.model.PageTurnMode
@@ -110,7 +114,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @SuppressLint("SetJavaScriptEnabled")
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReaderScreen(
     bookId: String,
@@ -124,6 +128,7 @@ fun ReaderScreen(
     val settings by container.settingsRepo.settingsFlow.collectAsState()
     val vocabList by container.vocabRepo.words.collectAsState()
     val playingAudioTag by container.ttsManager.playingTag.collectAsState()
+    val dictPacks by container.dictPackManager.packs.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var book by remember { mutableStateOf<Book?>(null) }
@@ -142,6 +147,7 @@ fun ReaderScreen(
     var showTocSheet by remember { mutableStateOf(false) }
     var showStyleSheet by remember { mutableStateOf(false) }
     var showAutoTurnSheet by remember { mutableStateOf(false) }
+    var showLangSheet by remember { mutableStateOf(false) }
 
     // Auto page-turn state
     var isAutoTurning by remember { mutableStateOf(false) }
@@ -158,8 +164,16 @@ fun ReaderScreen(
     var loadedChapterKey by remember { mutableStateOf("") }
     val gson = remember { Gson() }
 
-    val gradedHighlightSets = remember(vocabList) {
-        container.vocabRepo.getGradedHighlightWordSets(vocabList)
+    val effectiveBookLang = remember(book?.language, settings.defaultSourceLang) {
+        val raw = book?.language?.takeIf { it.isNotBlank() && it != "auto" } ?: settings.defaultSourceLang
+        if (raw == "auto") AppLanguage.EN else AppLanguage.fromCode(raw)
+    }
+    val targetLang = remember(settings.targetLanguage) {
+        AppLanguage.fromCode(settings.targetLanguage.ifBlank { "zh" })
+    }
+
+    val gradedHighlightSets = remember(vocabList, effectiveBookLang.code) {
+        container.vocabRepo.getGradedHighlightWordSets(vocabList, effectiveBookLang.code)
     }
     val bookVocabWords = remember(vocabList, bookId) {
         vocabList.filter { w ->
@@ -234,6 +248,7 @@ fun ReaderScreen(
         showTocSheet ||
         showStyleSheet ||
         showAutoTurnSheet ||
+        showLangSheet ||
         activeSelection != null
 
     LaunchedEffect(
@@ -292,7 +307,8 @@ fun ReaderScreen(
                 text = clean,
                 accent = settings.ttsAccent,
                 speed = settings.ttsSpeed,
-                preferHumanVoice = settings.preferHumanVoice
+                preferHumanVoice = settings.preferHumanVoice,
+                langCode = effectiveBookLang.code
             )
         }
 
@@ -302,7 +318,7 @@ fun ReaderScreen(
                 contextSentence = sentence,
                 isLoading = true
             )
-            val fast = container.translationService.lookupWordFast(clean)
+            val fast = container.translationService.lookupWordFast(clean, effectiveBookLang, targetLang)
             val existingSaved = container.vocabRepo.findSavedWord(
                 word = fast?.lemma?.ifBlank { clean } ?: clean,
                 lemma = fast?.lemma.orEmpty()
@@ -334,7 +350,7 @@ fun ReaderScreen(
                     isEnrichingOnline = shouldAutoEnrich
                 )
                 if (shouldAutoEnrich) {
-                    val enriched = container.translationService.lookupWordOnline(clean, fast)
+                    val enriched = container.translationService.lookupWordOnline(clean, fast, effectiveBookLang, targetLang)
                     val currentState = popupState
                     if (currentState != null && currentState.query == clean) {
                         popupState = currentState.copy(
@@ -355,7 +371,7 @@ fun ReaderScreen(
                     }
                 }
             } else {
-                val online = container.translationService.lookupWordOnline(clean, null)
+                val online = container.translationService.lookupWordOnline(clean, null, effectiveBookLang, targetLang)
                 val savedAfter = container.vocabRepo.findSavedWord(online.displayWord, online.lemma)
                 popupState = TranslationPopupState(
                     query = clean,
@@ -383,7 +399,13 @@ fun ReaderScreen(
                 contextSentence = sentence,
                 isLoading = true
             )
-            val res = container.translationService.translateSelection(clean, sentence, settings)
+            val res = container.translationService.translateSelection(
+                clean,
+                sentence,
+                settings,
+                sourceLang = effectiveBookLang,
+                targetLang = targetLang
+            )
             var saved = container.vocabRepo.findSavedWord(res.displayWord, res.lemma) != null
             if (autoSave && !saved && res.chineseMeaning.isNotBlank()) {
                 val curChTitle = parsedBook?.chapters?.getOrNull(currentChapterIndex)?.title.orEmpty()
@@ -437,6 +459,15 @@ fun ReaderScreen(
         val learnPhrasesJson = gson.toJson(gradedHighlightSets.learningPhrases.take(500))
         wv.evaluateJavascript(
             "window.applyVocabHighlights && window.applyVocabHighlights($dueJson, $learnJson, ${settings.highlightVocab}, $duePhrasesJson, $learnPhrasesJson);",
+            null
+        )
+    }
+
+    // Live-sync book source language into WebView Intl.Segmenter without reloading chapter
+    LaunchedEffect(effectiveBookLang.code, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        wv.evaluateJavascript(
+            "window.setBookLanguage && window.setBookLanguage(${gson.toJson(effectiveBookLang.code)});",
             null
         )
     }
@@ -663,7 +694,8 @@ fun ReaderScreen(
                                 learningWords = gradedHighlightSets.learningWords,
                                 initialPageRatio = pendingRestoreScroll,
                                 duePhrases = gradedHighlightSets.duePhrases,
-                                learningPhrases = gradedHighlightSets.learningPhrases
+                                learningPhrases = gradedHighlightSets.learningPhrases,
+                                bookLanguage = effectiveBookLang.code
                             )
                             pendingRestoreScroll = 0f
                             wv.loadDataWithBaseURL(
@@ -795,6 +827,34 @@ fun ReaderScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                            // Quick Multilingual Pair Switcher Pill (Source -> Target)
+                            Surface(
+                                onClick = { showLangSheet = true },
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                modifier = Modifier.padding(end = 2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Language,
+                                        contentDescription = "语种互译设置",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "${effectiveBookLang.badge}→${targetLang.badge}",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
                             }
                             // Quick toggle double-tap word lookup
                             IconButton(
@@ -1062,12 +1122,15 @@ fun ReaderScreen(
                                 webViewRef?.evaluateJavascript("window.clearTapHighlight && window.clearTapHighlight()", null)
                             },
                             onSpeak = { txt, accent, tag ->
+                                val speakLang = state.result?.sourceLanguage?.ifBlank { effectiveBookLang.code }
+                                    ?: effectiveBookLang.code
                                 container.ttsManager.speak(
                                     text = txt,
                                     accent = accent,
                                     speed = settings.ttsSpeed,
                                     preferHumanVoice = settings.preferHumanVoice,
-                                    tag = tag
+                                    tag = tag,
+                                    langCode = speakLang
                                 )
                             },
                             onToggleSave = {
@@ -1101,7 +1164,12 @@ fun ReaderScreen(
                             onEnrichOnline = {
                                 scope.launch {
                                     popupState = popupState?.copy(isEnrichingOnline = true)
-                                    val enriched = container.translationService.lookupWordOnline(state.query, state.result)
+                                    val enriched = container.translationService.lookupWordOnline(
+                                        state.query,
+                                        state.result,
+                                        effectiveBookLang,
+                                        targetLang
+                                    )
                                     popupState = popupState?.copy(
                                         result = enriched,
                                         isEnrichingOnline = false
@@ -1114,7 +1182,9 @@ fun ReaderScreen(
                                     val sentRes = container.translationService.translateSelection(
                                         state.contextSentence,
                                         state.contextSentence,
-                                        settings
+                                        settings,
+                                        sourceLang = effectiveBookLang,
+                                        targetLang = targetLang
                                     )
                                     popupState = popupState?.copy(
                                         isTranslatingSentence = false,
@@ -1128,7 +1198,9 @@ fun ReaderScreen(
                                     val aiRes = container.translationService.requestAiExplanation(
                                         state.query,
                                         state.contextSentence,
-                                        settings
+                                        settings,
+                                        sourceLang = effectiveBookLang,
+                                        targetLang = targetLang
                                     )
                                     popupState = if (aiRes.isSuccess) {
                                         popupState?.copy(isLoadingAi = false, aiText = aiRes.getOrNull())
@@ -1270,7 +1342,8 @@ fun ReaderScreen(
                                                                 text = vw.word,
                                                                 accent = settings.ttsAccent,
                                                                 speed = settings.ttsSpeed,
-                                                                preferHumanVoice = settings.preferHumanVoice
+                                                                preferHumanVoice = settings.preferHumanVoice,
+                                                                langCode = vw.language
                                                             )
                                                         },
                                                         modifier = Modifier.size(34.dp)
@@ -1280,6 +1353,134 @@ fun ReaderScreen(
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Book Language & Target Translation Language Sheet
+                if (showLangSheet) {
+                    val packInfo = dictPacks[effectiveBookLang.code]
+                    ModalBottomSheet(onDismissRequest = { showLangSheet = false }) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp)
+                                .padding(bottom = 30.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Text("本书多语种互译设置", style = MaterialTheme.typography.titleLarge)
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "本书原文语种（影响分词、词形还原与原声发音）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    AppLanguage.READING_LANGUAGES.forEach { lang ->
+                                        FilterChip(
+                                            selected = effectiveBookLang == lang,
+                                            onClick = {
+                                                book = book?.copy(language = lang.code)
+                                                popupState = null
+                                                scope.launch {
+                                                    container.bookRepo.updateBookLanguage(bookId, lang.code)
+                                                    snackbarHostState.showSnackbar("本书原文语种已设为：${lang.label}")
+                                                }
+                                            },
+                                            label = { Text("${lang.label} (${lang.badge})") }
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (effectiveBookLang.isDownloadablePack) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${effectiveBookLang.label}离线词典包",
+                                                style = MaterialTheme.typography.titleSmall
+                                            )
+                                            Text(
+                                                text = when {
+                                                    packInfo?.isInstalled == true ->
+                                                        "已就绪（${packInfo.wordCount} 词条），断网可毫秒查词"
+                                                    packInfo?.isDownloading == true ->
+                                                        "正在下载 ${(packInfo.progress * 100).toInt()}%..."
+                                                    !packInfo?.error.isNullOrBlank() ->
+                                                        "下载失败：${packInfo?.error}"
+                                                    else ->
+                                                        "按需下载后无需联网即可毫秒级查词与词形还原"
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        when {
+                                            packInfo?.isInstalled == true -> {
+                                                Icon(
+                                                    Icons.Rounded.CheckCircle,
+                                                    contentDescription = "已安装",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            packInfo?.isDownloading == true -> {
+                                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.2.dp)
+                                            }
+                                            else -> {
+                                                OutlinedButton(
+                                                    onClick = { container.dictPackManager.downloadPack(effectiveBookLang) },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("下载词包", fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "查词与划句目标译入语种（全局）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    AppLanguage.TARGET_LANGUAGES.forEach { lang ->
+                                        FilterChip(
+                                            selected = targetLang == lang,
+                                            onClick = {
+                                                popupState = null
+                                                scope.launch {
+                                                    container.settingsRepo.updateTargetLanguage(lang.code)
+                                                    snackbarHostState.showSnackbar("目标译入语种已切换为：${lang.label}")
+                                                }
+                                            },
+                                            label = { Text("${lang.label} (${lang.badge})") }
+                                        )
                                     }
                                 }
                             }
