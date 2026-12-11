@@ -7,6 +7,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -428,23 +429,51 @@ fun ReaderScreen(
         wv.evaluateJavascript(js, null)
     }
 
-    // Live-apply graded vocabulary highlight changes to WebView (deferred while popup is open to avoid DOM jank!)
-    val isPopupOpen = popupState != null
-    LaunchedEffect(gradedHighlightSets, settings.highlightVocab, loadedChapterKey, webViewRef, isPopupOpen) {
-        val wv = webViewRef ?: return@LaunchedEffect
-        if (loadedChapterKey.isEmpty() || isPopupOpen) return@LaunchedEffect
-        val dueJson = gson.toJson(gradedHighlightSets.first.take(2000))
-        val learnJson = gson.toJson(gradedHighlightSets.second.take(2000))
+    // Helper to push current graded vocabulary highlights into WebView
+    fun pushHighlightsToWebView(wv: WebView) {
+        val dueJson = gson.toJson(gradedHighlightSets.dueWords.take(4000))
+        val learnJson = gson.toJson(gradedHighlightSets.learningWords.take(4000))
+        val duePhrasesJson = gson.toJson(gradedHighlightSets.duePhrases.take(500))
+        val learnPhrasesJson = gson.toJson(gradedHighlightSets.learningPhrases.take(500))
         wv.evaluateJavascript(
-            "window.applyVocabHighlights && window.applyVocabHighlights($dueJson, $learnJson, ${settings.highlightVocab});",
+            "window.applyVocabHighlights && window.applyVocabHighlights($dueJson, $learnJson, ${settings.highlightVocab}, $duePhrasesJson, $learnPhrasesJson);",
             null
         )
     }
 
-    // Sync popup open state into WebView so blank taps dismiss popup instead of flipping page
+    // Live-apply graded vocabulary highlight changes to WebView immediately (including right when saving from popup!)
+    LaunchedEffect(gradedHighlightSets, settings.highlightVocab, loadedChapterKey, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (loadedChapterKey.isEmpty()) return@LaunchedEffect
+        pushHighlightsToWebView(wv)
+    }
+
+    // Sync popup open state into WebView and always clear inline tap highlight when popup closes
     LaunchedEffect(popupState != null, webViewRef) {
         val wv = webViewRef ?: return@LaunchedEffect
-        wv.evaluateJavascript("window.__lingoPopupOpen = ${popupState != null};", null)
+        val isOpen = popupState != null
+        wv.evaluateJavascript(
+            "window.__lingoPopupOpen = $isOpen; if (!$isOpen && window.clearTapHighlight) window.clearTapHighlight();",
+            null
+        )
+    }
+
+    // Intercept system Back when popup, selection, or chrome is active so tap highlight & popup dismiss cleanly first
+    BackHandler(enabled = popupState != null || activeSelection != null || showChrome) {
+        when {
+            popupState != null -> {
+                container.ttsManager.stop()
+                popupState = null
+            }
+            activeSelection != null -> {
+                activeSelection = null
+                webViewRef?.evaluateJavascript("window.clearSelection && window.clearSelection();", null)
+            }
+            showChrome -> {
+                showChrome = false
+                showQuickThemeBar = false
+            }
+        }
     }
 
     val themeBgColor = remember(settings.readerTheme) {
@@ -537,6 +566,13 @@ fun ReaderScreen(
                                 ): Boolean {
                                     return true
                                 }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    if (view != null) {
+                                        pushHighlightsToWebView(view)
+                                    }
+                                }
                             }
                             addJavascriptInterface(
                                 ReaderJsBridge(
@@ -623,9 +659,11 @@ fun ReaderScreen(
                             val html = ReaderHtmlBuilder.buildDocument(
                                 chapterBodyHtml = chapter.htmlContent,
                                 settings = settings,
-                                dueWords = gradedHighlightSets.first,
-                                learningWords = gradedHighlightSets.second,
-                                initialPageRatio = pendingRestoreScroll
+                                dueWords = gradedHighlightSets.dueWords,
+                                learningWords = gradedHighlightSets.learningWords,
+                                initialPageRatio = pendingRestoreScroll,
+                                duePhrases = gradedHighlightSets.duePhrases,
+                                learningPhrases = gradedHighlightSets.learningPhrases
                             )
                             pendingRestoreScroll = 0f
                             wv.loadDataWithBaseURL(
@@ -1036,8 +1074,14 @@ fun ReaderScreen(
                                 val res = state.result ?: return@TranslationPopupCard
                                 scope.launch {
                                     if (state.isSaved) {
-                                        val target = if (!res.isPhrase && res.lemma.isNotBlank()) res.lemma else res.displayWord
-                                        container.vocabRepo.removeWordByText(target)
+                                        val existing = container.vocabRepo.findSavedWord(res.displayWord, res.lemma)
+                                            ?: container.vocabRepo.findSavedWord(state.query, res.lemma)
+                                        if (existing != null) {
+                                            container.vocabRepo.removeWord(existing.id)
+                                        } else {
+                                            val target = if (!res.isPhrase && res.lemma.isNotBlank()) res.lemma else res.displayWord
+                                            container.vocabRepo.removeWordByText(target)
+                                        }
                                         popupState = state.copy(isSaved = false)
                                         snackbarHostState.showSnackbar("已从单词本移除")
                                     } else {

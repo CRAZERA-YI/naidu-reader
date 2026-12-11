@@ -18,6 +18,7 @@ class OfflineDictionary(private val context: Context) {
     private var db: SQLiteDatabase? = null
     @Volatile
     private var cachedWordCount: Int = 0
+    private val inflectionCache = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
 
     companion object {
         private const val ASSET_GZ = "dictionary.zdb"
@@ -160,16 +161,38 @@ class OfflineDictionary(private val context: Context) {
         val lemmaInfo = queryLemma(database, lower)
 
         if (exact != null) {
-            // If exact entry is just a pointer like "xxx的过去式" and we have lemma, enrich or keep lemma info
+            val isPointerOnly = lemmaInfo != null &&
+                lemmaInfo.first != lower &&
+                exact.chineseMeaning.lines().all { line ->
+                    val t = line.trim()
+                    t.isEmpty() || (t.contains(lemmaInfo.first, ignoreCase = true) &&
+                        (t.contains("的过去") || t.contains("的复数") || t.contains("的现在分词") ||
+                            t.contains("的第三人称") || t.contains("的比较级") || t.contains("的最高级") ||
+                            t.contains("分词") || t.contains("变形")))
+                }
+
+            if (isPointerOnly && lemmaInfo != null) {
+                val baseHit = queryWordExact(database, lemmaInfo.first)
+                if (baseHit != null) {
+                    return@withContext baseHit.copy(
+                        query = cleaned,
+                        displayWord = cleaned,
+                        lemma = baseHit.displayWord.lowercase(),
+                        formNote = "${baseHit.displayWord} 的${lemmaInfo.second}"
+                    )
+                }
+            }
+
+            // Standalone headword (e.g. "evening", "building", "charged", "rose", "left"):
+            // keep its own headword as lemma so saving never hijacks it into an unrelated base word!
             val formNote = if (lemmaInfo != null && lemmaInfo.first != lower) {
-                "${lemmaInfo.first} 的${lemmaInfo.second}"
+                "亦为 ${lemmaInfo.first} 的${lemmaInfo.second}"
             } else {
                 ""
             }
-            val lemmaWord = lemmaInfo?.first ?: exact.displayWord.lowercase()
             return@withContext exact.copy(
                 query = cleaned,
-                lemma = lemmaWord,
+                lemma = exact.displayWord.lowercase(),
                 formNote = formNote
             )
         }
@@ -280,6 +303,47 @@ class OfflineDictionary(private val context: Context) {
                 null
             }
         }
+    }
+
+    /**
+     * Returns unambiguous grammatical inflections of [baseWordLower] (excluding standalone homonyms
+     * like "evening" for "even" or "rose" for "rise"), cached in memory for O(1) reader highlighting.
+     */
+    fun getSafeInflections(baseWordLower: String): Set<String> {
+        val clean = baseWordLower.trim().lowercase()
+        if (clean.length < 2 || clean.contains(' ')) return emptySet()
+        inflectionCache[clean]?.let { return it }
+
+        val database = db ?: return emptySet()
+        if (!database.isOpen) return emptySet()
+
+        val result = runCatching {
+            val out = HashSet<String>()
+            database.rawQuery(
+                """
+                SELECT l.inflected, w.translation
+                FROM lemmas l
+                LEFT JOIN words w ON w.word_lower = l.inflected
+                WHERE l.base_word = ?
+                """.trimIndent(),
+                arrayOf(clean)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val inflected = c.getString(0)?.trim()?.lowercase().orEmpty()
+                    if (inflected.length < 2) continue
+                    val trans = if (c.isNull(1)) null else c.getString(1)
+                    if (trans.isNullOrBlank() || trans.contains(clean, ignoreCase = true)) {
+                        out.add(inflected)
+                    }
+                }
+            }
+            out as Set<String>
+        }.getOrDefault(emptySet())
+
+        if (db?.isOpen == true) {
+            inflectionCache[clean] = result
+        }
+        return result
     }
 
     private fun normalizeNewlines(raw: String): String {

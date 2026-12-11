@@ -66,7 +66,8 @@ data class VocabContext(
     val bookTitle: String = "",
     val chapterIndex: Int = -1,
     val chapterTitle: String = "",
-    val addedAt: Long = System.currentTimeMillis()
+    val addedAt: Long = System.currentTimeMillis(),
+    val surfaceWord: String? = null
 )
 
 @Immutable

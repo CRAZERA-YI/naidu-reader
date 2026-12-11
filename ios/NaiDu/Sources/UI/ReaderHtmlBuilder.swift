@@ -181,16 +181,27 @@ enum ReaderHtmlBuilder {
     break-inside: avoid;
   }
   .lingo-vocab {
-    border-bottom: 1.4px dotted #6A8C7E;
-    background-color: rgba(106, 140, 126, 0.06);
-    border-radius: 2px;
-    padding: 0 1px;
+    text-decoration-line: underline;
+    text-decoration-style: dotted;
+    text-decoration-color: #6A8C7E;
+    text-decoration-thickness: 1.8px;
+    text-underline-offset: 3px;
   }
   .lingo-vocab-due {
-    border-bottom: 1.8px solid #D9822B;
-    background-color: rgba(217, 130, 43, 0.14);
+    text-decoration-line: underline;
+    text-decoration-style: solid;
+    text-decoration-color: #D9822B;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+  }
+  .lingo-tap-active {
+    background-color: rgba(217, 130, 43, 0.26);
+    text-decoration-line: underline;
+    text-decoration-style: solid;
+    text-decoration-color: #D9822B;
+    text-decoration-thickness: 2.2px;
+    text-underline-offset: 3px;
     border-radius: 2px;
-    padding: 0 1px;
   }
   #__lingo_end_sentinel {
     display: block;
@@ -199,19 +210,9 @@ enum ReaderHtmlBuilder {
     opacity: 0;
     pointer-events: none;
   }
-  #__lingo_tap_hl {
-    position: fixed;
-    pointer-events: none;
-    background-color: rgba(217, 130, 43, 0.30);
-    border-bottom: 2px solid #D9822B;
-    border-radius: 4px;
-    z-index: 9999;
-    display: none;
-  }
 </style>
 </head>
 <body>
-<div id="__lingo_tap_hl"></div>
 <div id="lingo-viewport">
   <div id="lingo-under-clip" class="lingo-page-clip">
     <article id="lingo-under-content" class="lingo-content-layer"></article>
@@ -261,7 +262,6 @@ enum ReaderHtmlBuilder {
   var edgeShadowEl = document.getElementById('lingo-edge-shadow');
   var curlBackEl = document.getElementById('lingo-curl-back');
   var endSentinel = document.getElementById('__lingo_end_sentinel');
-  var tapHlEl = document.getElementById('__lingo_tap_hl');
 
   var currentPage = 0;
   var totalPages = 1;
@@ -295,19 +295,30 @@ enum ReaderHtmlBuilder {
     return !!(sel && !sel.isCollapsed && sel.toString().trim().length > 0);
   }
 
-  function clearTapHighlight() { if (tapHlEl) tapHlEl.style.display = 'none'; }
+  function unwrapSpan(sp) {
+    var p = sp.parentNode;
+    if (!p) return;
+    while (sp.firstChild) p.insertBefore(sp.firstChild, sp);
+    p.removeChild(sp);
+    p.normalize();
+  }
+
+  function clearTapHighlight() {
+    if (!contentEl) return;
+    var activeSpans = contentEl.querySelectorAll('span.lingo-tap-active');
+    for (var i = 0; i < activeSpans.length; i++) unwrapSpan(activeSpans[i]);
+    syncUnderContent();
+  }
   window.clearTapHighlight = clearTapHighlight;
 
   function showTapHighlight(range) {
-    if (!tapHlEl || !range) return;
-    var rects = range.getClientRects();
-    if (!rects || rects.length === 0) return;
-    var r = rects[0];
-    tapHlEl.style.left = (r.left - 2) + 'px';
-    tapHlEl.style.top = (r.top - 1) + 'px';
-    tapHlEl.style.width = (r.width + 4) + 'px';
-    tapHlEl.style.height = (r.height + 2) + 'px';
-    tapHlEl.style.display = 'block';
+    clearTapHighlight();
+    if (!range) return;
+    try {
+      var sp = document.createElement('span');
+      sp.className = 'lingo-tap-active';
+      range.surroundContents(sp);
+    } catch (err) {}
   }
 
   function applyColumnGeometryTo(el, vw, vh, colW, margin) {
@@ -746,10 +757,27 @@ enum ReaderHtmlBuilder {
 
   function clearVocabHighlightsOn(rootEl) {
     var marks = rootEl.querySelectorAll('span.lingo-vocab, span.lingo-vocab-due');
-    for (var i = 0; i < marks.length; i++) {
-      var m = marks[i], p = m.parentNode;
-      if (p) { p.replaceChild(document.createTextNode(m.textContent), m); p.normalize(); }
+    for (var i = 0; i < marks.length; i++) unwrapSpan(marks[i]);
+  }
+
+  function lookupWordClass(rawWord, dueSet, learnSet) {
+    var wl = rawWord.toLowerCase().replace(/\\u2019/g, "'").replace(/'s$/, '');
+    if (wl.length < 2) return null;
+    if (dueSet.has(wl)) return 'lingo-vocab-due';
+    if (learnSet.has(wl)) return 'lingo-vocab';
+    if (wl.length >= 5) {
+      var cands = [];
+      if (wl.endsWith('ies')) cands.push(wl.slice(0, -3) + 'y');
+      else if (wl.endsWith('es') && /(?:s|x|z|ch|sh)es$/.test(wl)) cands.push(wl.slice(0, -2));
+      else if (wl.endsWith('s') && !/(?:ss|us|is|as|os)$/.test(wl)) cands.push(wl.slice(0, -1));
+      for (var i = 0; i < cands.length; i++) {
+        if (cands[i].length >= 3) {
+          if (dueSet.has(cands[i])) return 'lingo-vocab-due';
+          if (learnSet.has(cands[i])) return 'lingo-vocab';
+        }
+      }
     }
+    return null;
   }
 
   function applyVocabHighlights(dueArray, learningArray, enabled) {
@@ -764,19 +792,22 @@ enum ReaderHtmlBuilder {
     var walker = document.createTreeWalker(contentEl, NodeFilter.SHOW_TEXT, null);
     var nodes = [], n;
     while ((n = walker.nextNode())) {
-      if (n.nodeValue && /[A-Za-z]/.test(n.nodeValue)) nodes.push(n);
+      var p = n.parentNode;
+      if (n.nodeValue && /[A-Za-z]/.test(n.nodeValue) && p && !/^(SCRIPT|STYLE|CODE|PRE)$/.test(p.tagName) && !(p.classList && (p.classList.contains('lingo-vocab') || p.classList.contains('lingo-vocab-due')))) {
+        nodes.push(n);
+      }
     }
-    var wordRegex = /\\b[A-Za-z]{2,}(?:['\\-][A-Za-z]+)?\\b/g;
+    var wordRegex = /\\b[A-Za-z]{2,}(?:['\\-\\u2019][A-Za-z]+)*\\b/g;
     var dueSet = window.__lingoDueWords, learnSet = window.__lingoLearningWords;
     for (var i = 0; i < nodes.length; i++) {
       var textNode = nodes[i], text = textNode.nodeValue;
       var p = textNode.parentNode;
-      if (!p || /^(SCRIPT|STYLE|CODE|PRE)$/.test(p.tagName)) continue;
+      if (!p) continue;
       wordRegex.lastIndex = 0;
       var match, lastIdx = 0, frag = null;
       while ((match = wordRegex.exec(text)) !== null) {
-        var w = match[0], wl = w.toLowerCase();
-        var cls = dueSet.has(wl) ? 'lingo-vocab-due' : (learnSet.has(wl) ? 'lingo-vocab' : null);
+        var w = match[0];
+        var cls = lookupWordClass(w, dueSet, learnSet);
         if (cls) {
           if (!frag) frag = document.createDocumentFragment();
           if (match.index > lastIdx) frag.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));

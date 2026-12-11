@@ -2,6 +2,7 @@ package com.lingoreader.app.data.repository
 
 import android.content.ContentValues
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import com.lingoreader.app.data.db.AppDatabaseHelper
 import com.lingoreader.app.data.model.DailyStudyStat
 import com.lingoreader.app.data.model.ReviewRating
@@ -27,9 +28,18 @@ data class BatchImportReport(
     val skippedCount: Int
 )
 
+@Immutable
+data class GradedHighlightData(
+    val dueWords: Set<String> = emptySet(),
+    val learningWords: Set<String> = emptySet(),
+    val duePhrases: List<String> = emptyList(),
+    val learningPhrases: List<String> = emptyList()
+)
+
 class VocabRepository(
     private val context: Context,
-    private val db: AppDatabaseHelper
+    private val db: AppDatabaseHelper,
+    private val offlineDictionary: OfflineDictionary? = null
 ) {
     private val _words = MutableStateFlow<List<VocabWord>>(emptyList())
     val words: StateFlow<List<VocabWord>> = _words.asStateFlow()
@@ -68,15 +78,19 @@ class VocabRepository(
         val existing = db.findVocabByWordOrLemma(targetWord, result.lemma)
         val now = System.currentTimeMillis()
         val cleanSentence = contextSentence.trim()
+        val surfaceLower = OfflineDictionary.cleanQuery(result.query.ifBlank { result.displayWord })
+            .lowercase()
+            .takeIf { it.length >= 2 }
 
-        val newContext = if (cleanSentence.isNotBlank()) {
+        val newContext = if (cleanSentence.isNotBlank() || surfaceLower != null) {
             VocabContext(
                 sentence = cleanSentence,
                 bookId = bookId,
                 bookTitle = bookTitle,
                 chapterIndex = chapterIndex,
                 chapterTitle = chapterTitle,
-                addedAt = now
+                addedAt = now,
+                surfaceWord = surfaceLower
             )
         } else {
             null
@@ -149,14 +163,16 @@ class VocabRepository(
         val existing = db.findVocabByWordOrLemma(word, lemma) ?: return@withContext
         val now = System.currentTimeMillis()
         val cleanSentence = contextSentence.trim()
-        val newCtx = if (cleanSentence.isNotBlank()) {
+        val surfaceLower = OfflineDictionary.cleanQuery(word).lowercase().takeIf { it.length >= 2 }
+        val newCtx = if (cleanSentence.isNotBlank() || surfaceLower != null) {
             VocabContext(
                 sentence = cleanSentence,
                 bookId = bookId,
                 bookTitle = bookTitle,
                 chapterIndex = chapterIndex,
                 chapterTitle = chapterTitle,
-                addedAt = now
+                addedAt = now,
+                surfaceWord = surfaceLower
             )
         } else {
             null
@@ -427,26 +443,63 @@ class VocabRepository(
      * - second: other actively learning words (soft subtle highlight)
      * Mastered words are intentionally omitted to keep pages clean as vocabulary grows.
      */
-    fun getGradedHighlightWordSets(all: List<VocabWord> = _words.value): Pair<Set<String>, Set<String>> {
+    fun getGradedHighlightWordSets(all: List<VocabWord> = _words.value): GradedHighlightData {
         val now = System.currentTimeMillis()
         val dueOrStubborn = HashSet<String>()
         val learning = HashSet<String>()
+        val duePhraseSet = LinkedHashSet<String>()
+        val learningPhraseSet = LinkedHashSet<String>()
 
-        fun addTokens(target: MutableSet<String>, w: VocabWord) {
-            if (!w.wordLower.contains(' ') && w.wordLower.length >= 2) target.add(w.wordLower)
-            if (w.lemma.isNotBlank() && !w.lemma.contains(' ') && w.lemma.length >= 2) target.add(w.lemma)
+        fun addCandidate(
+            wordSet: MutableSet<String>,
+            phraseSet: MutableSet<String>,
+            raw: String
+        ) {
+            val cleaned = OfflineDictionary.cleanQuery(raw).lowercase().replace(Regex("\\s+"), " ")
+            if (cleaned.length < 2) return
+            if (cleaned.contains(' ')) {
+                if (cleaned.split(' ').size <= 6) {
+                    phraseSet.add(cleaned)
+                }
+            } else {
+                wordSet.add(cleaned)
+                offlineDictionary?.getSafeInflections(cleaned)?.let { wordSet.addAll(it) }
+            }
+        }
+
+        fun addVocabEntry(
+            wordSet: MutableSet<String>,
+            phraseSet: MutableSet<String>,
+            w: VocabWord
+        ) {
+            addCandidate(wordSet, phraseSet, w.wordLower)
+            if (w.lemma.isNotBlank()) {
+                addCandidate(wordSet, phraseSet, w.lemma)
+            }
+            for (ctx in w.contexts) {
+                val sw = ctx.surfaceWord
+                if (!sw.isNullOrBlank()) {
+                    addCandidate(wordSet, phraseSet, sw)
+                }
+            }
         }
 
         for (w in all) {
             if (w.isMastered) continue
             if (w.isDue(now) || w.isStubborn) {
-                addTokens(dueOrStubborn, w)
+                addVocabEntry(dueOrStubborn, duePhraseSet, w)
             } else {
-                addTokens(learning, w)
+                addVocabEntry(learning, learningPhraseSet, w)
             }
         }
         learning.removeAll(dueOrStubborn)
-        return dueOrStubborn to learning
+        learningPhraseSet.removeAll(duePhraseSet)
+        return GradedHighlightData(
+            dueWords = dueOrStubborn,
+            learningWords = learning,
+            duePhrases = duePhraseSet.sortedByDescending { it.length },
+            learningPhrases = learningPhraseSet.sortedByDescending { it.length }
+        )
     }
 
     suspend fun exportToCsv(): File = withContext(Dispatchers.IO) {

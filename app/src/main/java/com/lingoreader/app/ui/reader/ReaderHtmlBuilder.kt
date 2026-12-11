@@ -17,11 +17,15 @@ object ReaderHtmlBuilder {
         settings: AppSettings,
         dueWords: Set<String>,
         learningWords: Set<String>,
-        initialPageRatio: Float
+        initialPageRatio: Float,
+        duePhrases: List<String> = emptyList(),
+        learningPhrases: List<String> = emptyList()
     ): String {
         val theme = settings.readerTheme
-        val dueJson = gson.toJson(dueWords.take(2000))
-        val learningJson = gson.toJson(learningWords.take(2000))
+        val dueJson = gson.toJson(dueWords.take(4000))
+        val learningJson = gson.toJson(learningWords.take(4000))
+        val duePhrasesJson = gson.toJson(duePhrases.take(500))
+        val learningPhrasesJson = gson.toJson(learningPhrases.take(500))
         val tapEnabled = settings.tapToTranslate
         val highlightEnabled = settings.highlightVocab
         val turnMode = settings.pageTurnMode.id
@@ -251,16 +255,27 @@ object ReaderHtmlBuilder {
     background-color: var(--quote-bg);
   }
   .lingo-vocab {
-    border-bottom: 1.4px dotted #6A8C7E;
-    background-color: rgba(106, 140, 126, 0.06);
-    border-radius: 2px;
-    padding: 0 1px;
+    text-decoration-line: underline;
+    text-decoration-style: dotted;
+    text-decoration-color: #6A8C7E;
+    text-decoration-thickness: 1.8px;
+    text-underline-offset: 3px;
   }
   .lingo-vocab-due {
-    border-bottom: 1.8px solid #D9822B;
-    background-color: rgba(217, 130, 43, 0.14);
+    text-decoration-line: underline;
+    text-decoration-style: solid;
+    text-decoration-color: #D9822B;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+  }
+  .lingo-tap-active {
+    background-color: rgba(217, 130, 43, 0.26);
+    text-decoration-line: underline;
+    text-decoration-style: solid;
+    text-decoration-color: #D9822B;
+    text-decoration-thickness: 2.2px;
+    text-underline-offset: 3px;
     border-radius: 2px;
-    padding: 0 1px;
   }
   #__lingo_end_sentinel {
     display: block;
@@ -274,19 +289,9 @@ object ReaderHtmlBuilder {
     opacity: 0;
     pointer-events: none;
   }
-  #__lingo_tap_hl {
-    position: fixed;
-    pointer-events: none;
-    background-color: rgba(217, 130, 43, 0.30);
-    border-bottom: 2px solid #D9822B;
-    border-radius: 4px;
-    z-index: 9999;
-    display: none;
-  }
 </style>
 </head>
 <body>
-<div id="__lingo_tap_hl"></div>
 <div id="lingo-viewport">
   <div id="lingo-under-clip" class="lingo-page-clip">
     <article id="lingo-under-content" class="lingo-content-layer"></article>
@@ -308,6 +313,8 @@ $chapterBodyHtml
   window.__lingoHighlightEnabled = $highlightEnabled;
   window.__lingoDueWords = new Set($dueJson);
   window.__lingoLearningWords = new Set($learningJson);
+  window.__lingoDuePhrases = $duePhrasesJson;
+  window.__lingoLearningPhrases = $learningPhrasesJson;
   window.__lingoPopupOpen = false;
   window.__lingoPageTurnMode = '$turnMode';
 
@@ -320,7 +327,6 @@ $chapterBodyHtml
   var edgeShadowEl = document.getElementById('lingo-edge-shadow');
   var curlBackEl = document.getElementById('lingo-curl-back');
   var endSentinel = document.getElementById('__lingo_end_sentinel');
-  var tapHlEl = document.getElementById('__lingo_tap_hl');
 
   var currentPage = 0;
   var totalPages = 1;
@@ -359,21 +365,34 @@ $chapterBodyHtml
     return !!(sel && !sel.isCollapsed && sel.toString().trim().length > 0);
   }
 
+  function unwrapSpan(sp) {
+    var p = sp.parentNode;
+    if (!p) return;
+    while (sp.firstChild) {
+      p.insertBefore(sp.firstChild, sp);
+    }
+    p.removeChild(sp);
+    p.normalize();
+  }
+
   function clearTapHighlight() {
-    if (tapHlEl) tapHlEl.style.display = 'none';
+    if (!contentEl) return;
+    var activeSpans = contentEl.querySelectorAll('span.lingo-tap-active');
+    for (var i = 0; i < activeSpans.length; i++) {
+      unwrapSpan(activeSpans[i]);
+    }
+    syncUnderContent();
   }
   window.clearTapHighlight = clearTapHighlight;
 
   function showTapHighlight(range) {
-    if (!tapHlEl || !range) return;
-    var rects = range.getClientRects();
-    if (!rects || rects.length === 0) return;
-    var r = rects[0];
-    tapHlEl.style.left = (r.left - 2) + 'px';
-    tapHlEl.style.top = (r.top - 1) + 'px';
-    tapHlEl.style.width = (r.width + 4) + 'px';
-    tapHlEl.style.height = (r.height + 2) + 'px';
-    tapHlEl.style.display = 'block';
+    clearTapHighlight();
+    if (!range) return;
+    try {
+      var sp = document.createElement('span');
+      sp.className = 'lingo-tap-active';
+      range.surroundContents(sp);
+    } catch (err) {}
   }
 
   // ---- Column Geometry & Exact Page Counting ----
@@ -1060,16 +1079,42 @@ $chapterBodyHtml
   function clearVocabHighlightsOn(rootEl) {
     var marks = rootEl.querySelectorAll('span.lingo-vocab, span.lingo-vocab-due');
     for (var i = 0; i < marks.length; i++) {
-      var m = marks[i];
-      var parent = m.parentNode;
-      if (parent) {
-        parent.replaceChild(document.createTextNode(m.textContent), m);
-        parent.normalize();
-      }
+      unwrapSpan(marks[i]);
     }
   }
 
-  function applyVocabHighlights(dueArray, learningArray, enabled) {
+  function escapeRegExp(s) {
+    return s.replace(/[.*+?^${'$'}{}()|[\]\\]/g, '\\${'$'}&');
+  }
+
+  function lookupWordClass(rawWord, dueSet, learnSet) {
+    var wl = rawWord.toLowerCase().replace(/\u2019/g, "'").replace(/'s$/, '');
+    if (wl.length < 2) return null;
+    if (dueSet.has(wl)) return 'lingo-vocab-due';
+    if (learnSet.has(wl)) return 'lingo-vocab';
+
+    // Safe regular plural fallback for words >= 5 chars without homonym risk
+    if (wl.length >= 5) {
+      var cands = [];
+      if (wl.endsWith('ies')) {
+        cands.push(wl.slice(0, -3) + 'y');
+      } else if (wl.endsWith('es') && /(?:s|x|z|ch|sh)es$/.test(wl)) {
+        cands.push(wl.slice(0, -2));
+      } else if (wl.endsWith('s') && !/(?:ss|us|is|as|os)$/.test(wl)) {
+        cands.push(wl.slice(0, -1));
+      }
+      for (var i = 0; i < cands.length; i++) {
+        var c = cands[i];
+        if (c.length >= 3) {
+          if (dueSet.has(c)) return 'lingo-vocab-due';
+          if (learnSet.has(c)) return 'lingo-vocab';
+        }
+      }
+    }
+    return null;
+  }
+
+  function applyVocabHighlights(dueArray, learningArray, enabled, duePhrases, learningPhrases) {
     clearVocabHighlightsOn(contentEl);
     window.__lingoHighlightEnabled = enabled;
     if (Array.isArray(dueArray)) {
@@ -1078,9 +1123,31 @@ $chapterBodyHtml
     if (Array.isArray(learningArray)) {
       window.__lingoLearningWords = new Set(learningArray);
     }
-    if (!enabled || (window.__lingoDueWords.size === 0 && window.__lingoLearningWords.size === 0)) {
+    if (Array.isArray(duePhrases)) {
+      window.__lingoDuePhrases = duePhrases;
+    }
+    if (Array.isArray(learningPhrases)) {
+      window.__lingoLearningPhrases = learningPhrases;
+    }
+
+    var dueSet = window.__lingoDueWords;
+    var learnSet = window.__lingoLearningWords;
+    var dPhrases = window.__lingoDuePhrases || [];
+    var lPhrases = window.__lingoLearningPhrases || [];
+
+    if (!enabled || (dueSet.size === 0 && learnSet.size === 0 && dPhrases.length === 0 && lPhrases.length === 0)) {
       syncUnderContent();
       return;
+    }
+
+    var duePhraseSet = new Set(dPhrases);
+    var allPhrases = dPhrases.concat(lPhrases);
+    var phraseRegex = null;
+    if (allPhrases.length > 0) {
+      var pat = allPhrases.map(function(p) {
+        return escapeRegExp(p).replace(/\s+/g, '\\s+');
+      }).join('|');
+      phraseRegex = new RegExp('\\b(?:' + pat + ')\\b', 'gi');
     }
 
     var walker = document.createTreeWalker(contentEl, NodeFilter.SHOW_TEXT, {
@@ -1099,9 +1166,55 @@ $chapterBodyHtml
     var n;
     while ((n = walker.nextNode())) nodes.push(n);
 
-    var wordRegex = /\b[A-Za-z]{2,}(?:['\-][A-Za-z]+)?\b/g;
-    var dueSet = window.__lingoDueWords;
-    var learnSet = window.__lingoLearningWords;
+    // 1. Highlight saved multi-word phrases first (if any)
+    if (phraseRegex) {
+      for (var pi = 0; pi < nodes.length; pi++) {
+        var pNode = nodes[pi];
+        if (!pNode.parentNode) continue;
+        var pText = pNode.nodeValue;
+        phraseRegex.lastIndex = 0;
+        var pm;
+        var pLast = 0;
+        var pFrag = null;
+        while ((pm = phraseRegex.exec(pText)) !== null) {
+          var matchedPhrase = pm[0];
+          var normP = matchedPhrase.toLowerCase().replace(/\s+/g, ' ');
+          var pCls = duePhraseSet.has(normP) ? 'lingo-vocab-due' : 'lingo-vocab';
+          if (!pFrag) pFrag = document.createDocumentFragment();
+          if (pm.index > pLast) {
+            pFrag.appendChild(document.createTextNode(pText.slice(pLast, pm.index)));
+          }
+          var pSpan = document.createElement('span');
+          pSpan.className = pCls;
+          pSpan.textContent = matchedPhrase;
+          pFrag.appendChild(pSpan);
+          pLast = pm.index + matchedPhrase.length;
+        }
+        if (pFrag) {
+          if (pLast < pText.length) {
+            pFrag.appendChild(document.createTextNode(pText.slice(pLast)));
+          }
+          pNode.parentNode.replaceChild(pFrag, pNode);
+        }
+      }
+      // Re-collect remaining unhighlighted text nodes for single-word pass
+      nodes = [];
+      walker = document.createTreeWalker(contentEl, NodeFilter.SHOW_TEXT, {
+        acceptNode: function(node) {
+          if (!node.nodeValue || !/[A-Za-z]/.test(node.nodeValue)) return NodeFilter.FILTER_REJECT;
+          var p = node.parentNode;
+          if (!p) return NodeFilter.FILTER_REJECT;
+          var tag = p.tagName;
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'CODE' || tag === 'PRE') return NodeFilter.FILTER_REJECT;
+          if (p.classList && (p.classList.contains('lingo-vocab') || p.classList.contains('lingo-vocab-due'))) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+      while ((n = walker.nextNode())) nodes.push(n);
+    }
+
+    // 2. Highlight single words & hyphenated compounds
+    var wordRegex = /\b[A-Za-z]{2,}(?:['\-\u2019][A-Za-z]+)*\b/g;
 
     for (var i = 0; i < nodes.length; i++) {
       var textNode = nodes[i];
@@ -1113,8 +1226,7 @@ $chapterBodyHtml
 
       while ((match = wordRegex.exec(text)) !== null) {
         var w = match[0];
-        var wl = w.toLowerCase();
-        var cls = dueSet.has(wl) ? 'lingo-vocab-due' : (learnSet.has(wl) ? 'lingo-vocab' : null);
+        var cls = lookupWordClass(w, dueSet, learnSet);
         if (cls) {
           if (!frag) frag = document.createDocumentFragment();
           if (match.index > lastIdx) {
@@ -1143,8 +1255,8 @@ $chapterBodyHtml
   var initRatio = $initialPageRatio;
 
   function initPagination() {
-    if (window.__lingoHighlightEnabled && (window.__lingoDueWords.size > 0 || window.__lingoLearningWords.size > 0)) {
-      applyVocabHighlights(Array.from(window.__lingoDueWords), Array.from(window.__lingoLearningWords), true);
+    if (window.__lingoHighlightEnabled && (window.__lingoDueWords.size > 0 || window.__lingoLearningWords.size > 0 || window.__lingoDuePhrases.length > 0 || window.__lingoLearningPhrases.length > 0)) {
+      applyVocabHighlights(Array.from(window.__lingoDueWords), Array.from(window.__lingoLearningWords), true, window.__lingoDuePhrases, window.__lingoLearningPhrases);
     } else {
       syncUnderContent();
     }

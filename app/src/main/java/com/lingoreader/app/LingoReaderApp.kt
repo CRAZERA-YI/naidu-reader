@@ -24,8 +24,8 @@ class AppContainer(private val appContext: Context) {
     private val dbHelper = AppDatabaseHelper(appContext)
     val settingsRepo = SettingsRepository(appContext, applicationScope)
     val bookRepo = BookRepository(appContext, dbHelper, settingsRepo)
-    val vocabRepo = VocabRepository(appContext, dbHelper)
     val offlineDictionary = OfflineDictionary(appContext)
+    val vocabRepo = VocabRepository(appContext, dbHelper, offlineDictionary)
     val translationService = TranslationService(offlineDictionary, dbHelper)
     val ttsManager = TtsManager(appContext)
 

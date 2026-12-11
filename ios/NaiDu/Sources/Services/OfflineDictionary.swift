@@ -139,10 +139,29 @@ final class OfflineDictionary: @unchecked Sendable {
                 let lemmaInfo = self.queryLemma(database, inflected: lower)
 
                 if var hit = exact {
+                    let isPointerOnly: Bool = {
+                        guard let lemma = lemmaInfo, lemma.0 != lower else { return false }
+                        let lines = hit.chineseMeaning.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                        guard !lines.isEmpty else { return false }
+                        return lines.allSatisfy { ln in
+                            ln.localizedCaseInsensitiveContains(lemma.0) &&
+                            (ln.contains("的过去") || ln.contains("的复数") || ln.contains("的现在分词") || ln.contains("的第三人称") || ln.contains("分词"))
+                        }
+                    }()
+
+                    if isPointerOnly, let lemma = lemmaInfo, var baseHit = self.queryWordExact(database, wordLower: lemma.0) {
+                        baseHit.query = cleaned
+                        baseHit.displayWord = cleaned
+                        baseHit.lemma = baseHit.displayWord.lowercased()
+                        baseHit.formNote = "\(baseHit.displayWord) 的\(lemma.1)"
+                        continuation.resume(returning: baseHit)
+                        return
+                    }
+
                     hit.query = cleaned
-                    hit.lemma = lemmaInfo?.0 ?? hit.displayWord.lowercased()
+                    hit.lemma = hit.displayWord.lowercased()
                     if let lemma = lemmaInfo, lemma.0 != lower {
-                        hit.formNote = "\(lemma.0) 的\(lemma.1)"
+                        hit.formNote = "亦为 \(lemma.0) 的\(lemma.1)"
                     }
                     continuation.resume(returning: hit)
                     return

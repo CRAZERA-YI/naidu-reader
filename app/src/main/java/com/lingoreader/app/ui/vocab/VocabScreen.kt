@@ -84,7 +84,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -133,17 +136,22 @@ fun VocabScreen(
     val settings by container.settingsRepo.settingsFlow.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var searchQuery by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf(VocabFilter.ALL) }
-    var sortMode by remember { mutableStateOf(VocabSortMode.RECENT) }
-    var maskMode by remember { mutableStateOf(VocabMaskMode.NONE) }
-    val peekedWordIds = remember { mutableStateListOf<Long>() }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf(VocabFilter.ALL) }
+    var sortMode by rememberSaveable { mutableStateOf(VocabSortMode.RECENT) }
+    var maskMode by rememberSaveable { mutableStateOf(VocabMaskMode.NONE) }
+    val peekedWordIds = rememberSaveable(
+        saver = listSaver(
+            save = { stateList -> stateList.toList() },
+            restore = { savedList -> savedList.toMutableStateList() }
+        )
+    ) { mutableStateListOf<Long>() }
 
     // Extra multi-dimensional filters
-    var showAdvancedFilters by remember { mutableStateOf(false) }
-    var selectedBookTitle by remember { mutableStateOf<String?>(null) }
-    var selectedGroup by remember { mutableStateOf<String?>(null) }
-    var selectedExamTag by remember { mutableStateOf<String?>(null) }
+    var showAdvancedFilters by rememberSaveable { mutableStateOf(false) }
+    var selectedBookTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedExamTag by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Batch multi-select mode
     var selectionMode by remember { mutableStateOf(false) }
@@ -1007,6 +1015,16 @@ private fun VocabWordCard(
                     )
                 }
                 if (!selectionMode) {
+                    if (maskMode != VocabMaskMode.NONE && isPeeked) {
+                        IconButton(onClick = onTogglePeek, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.VisibilityOff,
+                                contentDescription = "恢复遮挡",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                     IconButton(onClick = onToggleStar, modifier = Modifier.size(36.dp)) {
                         Icon(
                             imageVector = if (word.starred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
