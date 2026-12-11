@@ -27,7 +27,7 @@
           "date": "2026-12-11",
           "localizedDescription": "修复生词本独立词条词形劫持与变形词/短语标亮问题；重构阅读器多栏分页字符级内联下划线防止跨栏错位；优化单词本红膜/遮罩模式跨页面状态持久化。",
           "downloadURL": "https://github.com/CRAZERA-YI/naidu-reader/releases/download/v1.1.1/NaiDu-iOS-v1.1.1.ipa",
-          "size": 7966000,
+          "size": 7967844,
           "minOSVersion": "16.0"
         },
         {
