@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -46,6 +47,7 @@ import com.lingoreader.app.ui.bookshelf.BookshelfScreen
 import com.lingoreader.app.ui.reader.ReaderScreen
 import com.lingoreader.app.ui.settings.SettingsScreen
 import com.lingoreader.app.ui.theme.LingoReaderTheme
+import com.lingoreader.app.ui.tts.VoiceStudioScreen
 import com.lingoreader.app.ui.vocab.AudioRadioScreen
 import com.lingoreader.app.ui.vocab.ReviewScreen
 import com.lingoreader.app.ui.vocab.VocabScreen
@@ -112,6 +114,7 @@ private data class BottomTab(
 private val MAIN_TABS = listOf(
     BottomTab("bookshelf", "书架", Icons.Rounded.AutoStories),
     BottomTab("vocab", "单词本", Icons.Rounded.Bookmark),
+    BottomTab("voice_studio", "音色工坊", Icons.Rounded.GraphicEq),
     BottomTab("settings", "设置", Icons.Rounded.Settings)
 )
 
@@ -135,7 +138,10 @@ private fun LingoReaderRoot(
         }
     }
 
-    val showBottomBar = currentRoute == "bookshelf" || currentRoute == "vocab" || currentRoute == "settings"
+    val showBottomBar = currentRoute == "bookshelf" ||
+        currentRoute == "vocab" ||
+        currentRoute == "voice_studio" ||
+        currentRoute == "settings"
 
     Scaffold(
         bottomBar = {
@@ -208,6 +214,9 @@ private fun LingoReaderRoot(
                         }
                     )
                 }
+                composable("voice_studio") {
+                    VoiceStudioScreen(container = container)
+                }
                 composable("settings") {
                     SettingsScreen(container = container)
                 }
@@ -227,6 +236,11 @@ private fun LingoReaderRoot(
                         initialChapterOverride = chapter,
                         onOpenWordDetail = { wordId ->
                             navController.navigate("vocab_detail/$wordId")
+                        },
+                        onOpenVoiceStudio = {
+                            navController.navigate("voice_studio") {
+                                launchSingleTop = true
+                            }
                         }
                     )
                 }

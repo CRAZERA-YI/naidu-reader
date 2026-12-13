@@ -285,6 +285,12 @@ object ReaderHtmlBuilder {
     text-underline-offset: 3px;
     border-radius: 2px;
   }
+  .lingo-tts-active {
+    background-color: rgba(217, 130, 43, 0.23);
+    border-radius: 3px;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
   #__lingo_end_sentinel {
     display: block;
     width: 1px;
@@ -1302,7 +1308,7 @@ $chapterBodyHtml
         if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'CODE' || tag === 'PRE' || tag === 'RT' || tag === 'RP') {
           return NodeFilter.FILTER_REJECT;
         }
-        if (p.classList && (p.classList.contains('lingo-vocab') || p.classList.contains('lingo-vocab-due') || p.classList.contains('lingo-tap-active'))) {
+        if (p.classList && (p.classList.contains('lingo-vocab') || p.classList.contains('lingo-vocab-due') || p.classList.contains('lingo-tap-active') || p.classList.contains('lingo-tts-active'))) {
           return NodeFilter.FILTER_REJECT;
         }
         return NodeFilter.FILTER_ACCEPT;
@@ -1435,6 +1441,159 @@ $chapterBodyHtml
     processHighlightSlice();
   }
   window.applyVocabHighlights = applyVocabHighlights;
+
+  // ---- Fanqie-Style Live Audiobook Sentence Highlighting & Auto Page-Turn Sync ----
+
+  var lastTtsCharCursor = 0;
+
+  function clearTtsHighlight() {
+    if (!contentEl) return;
+    var active = contentEl.querySelectorAll('span.lingo-tts-active');
+    for (var i = 0; i < active.length; i++) {
+      unwrapSpan(active[i]);
+    }
+    syncUnderContent();
+  }
+  window.clearTtsHighlight = clearTtsHighlight;
+
+  window.getFirstVisibleTextSnippet = function() {
+    if (!contentEl) return '';
+    var walker = document.createTreeWalker(contentEl, NodeFilter.SHOW_TEXT, {
+      acceptNode: function(node) {
+        if (!node.nodeValue || !LETTER_RE.test(node.nodeValue)) return NodeFilter.FILTER_REJECT;
+        var p = node.parentNode;
+        if (!p) return NodeFilter.FILTER_REJECT;
+        var tag = p.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'RT' || tag === 'RP') return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var r = document.createRange();
+    var n;
+    while ((n = walker.nextNode())) {
+      r.selectNodeContents(n);
+      var rect = r.getBoundingClientRect();
+      if (rect.width > 0 && rect.right > 16 && rect.left < pageWidth - 16 && rect.top >= 0) {
+        var s = n.nodeValue.replace(/\s+/g, ' ').trim();
+        if (s.length >= 3) return s.slice(0, 32);
+      }
+    }
+    return '';
+  };
+
+  window.highlightTtsSentence = function(sentenceText, sentenceIndex) {
+    clearTtsHighlight();
+    var needle = (sentenceText || '').replace(/\s+/g, ' ').trim();
+    if (!needle || !contentEl) return;
+    if (sentenceIndex === 0) lastTtsCharCursor = 0;
+
+    // Build normalized linear text index across readable text nodes
+    var walker = document.createTreeWalker(contentEl, NodeFilter.SHOW_TEXT, {
+      acceptNode: function(node) {
+        if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+        var p = node.parentNode;
+        if (!p) return NodeFilter.FILTER_REJECT;
+        var tag = p.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'RT' || tag === 'RP') return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+
+    var entries = [];
+    var normChars = [];
+    var prevWasSpace = true;
+    var tNode;
+    while ((tNode = walker.nextNode())) {
+      var raw = tNode.nodeValue;
+      for (var ci = 0; ci < raw.length; ci++) {
+        var ch = raw.charAt(ci);
+        var isSp = /\s/.test(ch);
+        if (isSp) {
+          if (!prevWasSpace) {
+            entries.push({ node: tNode, idx: ci });
+            normChars.push(' ');
+            prevWasSpace = true;
+          }
+        } else {
+          entries.push({ node: tNode, idx: ci });
+          normChars.push(ch);
+          prevWasSpace = false;
+        }
+      }
+    }
+
+    var fullNorm = normChars.join('');
+    // Probe with first 28 chars of needle in case long sentence was chunked or punctuation normalized
+    var probe = needle.length > 32 ? needle.slice(0, 32) : needle;
+    var searchFrom = Math.max(0, lastTtsCharCursor - 24);
+    var hitStart = fullNorm.indexOf(probe, searchFrom);
+    if (hitStart < 0) hitStart = fullNorm.indexOf(probe, 0);
+    if (hitStart < 0 && probe.length > 10) {
+      var shortProbe = probe.slice(0, 12);
+      hitStart = fullNorm.indexOf(shortProbe, searchFrom);
+      if (hitStart < 0) hitStart = fullNorm.indexOf(shortProbe, 0);
+    }
+    if (hitStart < 0) return;
+
+    var hitEnd = Math.min(entries.length, hitStart + needle.length);
+    // Trim trailing spaces if needle overshot slightly
+    while (hitEnd > hitStart + 1 && normChars[hitEnd - 1] === ' ') hitEnd--;
+    lastTtsCharCursor = hitEnd;
+
+    // Group contiguous character spans per text node and wrap safely in reverse order
+    var slices = [];
+    var curNode = null;
+    var sStart = 0;
+    var sEnd = 0;
+    for (var k = hitStart; k < hitEnd; k++) {
+      var ent = entries[k];
+      if (ent.node !== curNode) {
+        if (curNode) slices.push({ node: curNode, start: sStart, end: sEnd });
+        curNode = ent.node;
+        sStart = ent.idx;
+        sEnd = ent.idx + 1;
+      } else {
+        sEnd = ent.idx + 1;
+      }
+    }
+    if (curNode) slices.push({ node: curNode, start: sStart, end: sEnd });
+
+    var firstSpan = null;
+    for (var si = slices.length - 1; si >= 0; si--) {
+      var sl = slices[si];
+      var txt = sl.node.nodeValue || '';
+      var parent = sl.node.parentNode;
+      if (!parent || sl.start >= txt.length) continue;
+      var clampedEnd = Math.min(txt.length, sl.end);
+      var frag = document.createDocumentFragment();
+      if (sl.start > 0) {
+        frag.appendChild(document.createTextNode(txt.slice(0, sl.start)));
+      }
+      var sp = document.createElement('span');
+      sp.className = 'lingo-tts-active';
+      sp.textContent = txt.slice(sl.start, clampedEnd);
+      frag.appendChild(sp);
+      firstSpan = sp;
+      if (clampedEnd < txt.length) {
+        frag.appendChild(document.createTextNode(txt.slice(clampedEnd)));
+      }
+      parent.replaceChild(frag, sl.node);
+    }
+
+    // Automatically turn horizontal page when active spoken sentence crosses onto another page!
+    if (firstSpan) {
+      var markRect = firstSpan.getBoundingClientRect();
+      var cRect = contentEl.getBoundingClientRect();
+      var relX = markRect.left - cRect.left;
+      if (relX >= -4) {
+        var targetPage = Math.max(0, Math.min(totalPages - 1, Math.floor((relX + 8) / pageWidth)));
+        if (targetPage !== currentPage && !isDraggingPage) {
+          goToPage(targetPage, true);
+        }
+      }
+    }
+    syncUnderContent();
+  };
 
   // ---- Initial Layout & Resize / Image Load Re-pagination ----
 

@@ -14,3 +14,10 @@
 # Keep juniversalchardet charset probers
 -keep class org.mozilla.universalchardet.** { *; }
 -dontwarn org.mozilla.universalchardet.**
+
+# Keep Sherpa-ONNX JNI classes & native callbacks
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn org.apache.commons.compress.**
+-dontwarn org.tukaani.xz.**
+-dontwarn com.github.luben.zstd.**
+-dontwarn org.brotli.dec.**

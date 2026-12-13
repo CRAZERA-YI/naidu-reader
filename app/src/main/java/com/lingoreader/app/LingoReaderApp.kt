@@ -12,6 +12,10 @@ import com.lingoreader.app.translation.DictPackManager
 import com.lingoreader.app.translation.OfflineDictionary
 import com.lingoreader.app.translation.TranslationService
 import com.lingoreader.app.translation.TtsManager
+import com.lingoreader.app.tts.MicVoiceRecorder
+import com.lingoreader.app.tts.NovelAudiobookPlayer
+import com.lingoreader.app.tts.SherpaOnnxEngine
+import com.lingoreader.app.tts.VoiceStudioManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,6 +34,10 @@ class AppContainer(private val appContext: Context) {
     val vocabRepo = VocabRepository(appContext, dbHelper, offlineDictionary)
     val translationService = TranslationService(offlineDictionary, dbHelper)
     val ttsManager = TtsManager(appContext)
+    val sherpaEngine = SherpaOnnxEngine()
+    val voiceStudio = VoiceStudioManager(appContext, settingsRepo, sherpaEngine, applicationScope)
+    val micRecorder = MicVoiceRecorder(applicationScope)
+    val audiobookPlayer = NovelAudiobookPlayer(appContext, settingsRepo, voiceStudio, sherpaEngine, applicationScope)
 
     // Registered by ReaderScreen while active to intercept hardware Volume Up/Down for page turning
     @Volatile
@@ -43,6 +51,7 @@ class AppContainer(private val appContext: Context) {
         applicationScope.launch(Dispatchers.IO) {
             offlineDictionary.ensureReady()
             dictPackManager.scanInstalledPacks()
+            voiceStudio.initialize()
         }
         // Pre-warm Android WebView engine in background after first UI frames settle
         applicationScope.launch(Dispatchers.IO) {

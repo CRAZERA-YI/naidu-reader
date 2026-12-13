@@ -411,5 +411,12 @@ data class AppSettings(
     val aiApiKey: String = "",
     val aiModel: String = "deepseek-chat",
     val defaultSourceLang: String = "auto",
-    val targetLanguage: String = "zh"
+    val targetLanguage: String = "zh",
+    val audiobookSpeed: Float = 1.0f,
+    val activeVoiceId: String = "builtin_neural",
+    val activeOnnxModelId: String = "",
+    val remoteCloneEnabled: Boolean = false,
+    val remoteCloneApiUrl: String = "https://api.siliconflow.cn/v1",
+    val remoteCloneApiKey: String = "",
+    val remoteCloneModel: String = "FunAudioLLM/CosyVoice2-0.5B"
 )

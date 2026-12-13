@@ -52,6 +52,13 @@ class SettingsRepository(
         val AI_MODEL = stringPreferencesKey("ai_model")
         val DEFAULT_SOURCE_LANG = stringPreferencesKey("default_source_lang")
         val TARGET_LANG = stringPreferencesKey("target_language")
+        val AUDIOBOOK_SPEED = floatPreferencesKey("audiobook_speed")
+        val ACTIVE_VOICE_ID = stringPreferencesKey("active_voice_id")
+        val ACTIVE_ONNX_MODEL_ID = stringPreferencesKey("active_onnx_model_id")
+        val REMOTE_CLONE_ENABLED = booleanPreferencesKey("remote_clone_enabled")
+        val REMOTE_CLONE_API_URL = stringPreferencesKey("remote_clone_api_url")
+        val REMOTE_CLONE_API_KEY = stringPreferencesKey("remote_clone_api_key")
+        val REMOTE_CLONE_MODEL = stringPreferencesKey("remote_clone_model")
         val SAMPLES_SEEDED = booleanPreferencesKey("samples_seeded_v1")
     }
 
@@ -78,7 +85,14 @@ class SettingsRepository(
             aiApiKey = prefs[Keys.AI_API_KEY] ?: "",
             aiModel = prefs[Keys.AI_MODEL] ?: "deepseek-chat",
             defaultSourceLang = prefs[Keys.DEFAULT_SOURCE_LANG] ?: "auto",
-            targetLanguage = prefs[Keys.TARGET_LANG] ?: "zh"
+            targetLanguage = prefs[Keys.TARGET_LANG] ?: "zh",
+            audiobookSpeed = (prefs[Keys.AUDIOBOOK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.5f),
+            activeVoiceId = prefs[Keys.ACTIVE_VOICE_ID] ?: "builtin_neural",
+            activeOnnxModelId = prefs[Keys.ACTIVE_ONNX_MODEL_ID] ?: "",
+            remoteCloneEnabled = prefs[Keys.REMOTE_CLONE_ENABLED] ?: false,
+            remoteCloneApiUrl = prefs[Keys.REMOTE_CLONE_API_URL] ?: "https://api.siliconflow.cn/v1",
+            remoteCloneApiKey = prefs[Keys.REMOTE_CLONE_API_KEY] ?: "",
+            remoteCloneModel = prefs[Keys.REMOTE_CLONE_MODEL] ?: "FunAudioLLM/CosyVoice2-0.5B"
         )
     }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, AppSettings())
 
@@ -170,5 +184,31 @@ class SettingsRepository(
 
     suspend fun updateDefaultSourceLanguage(langCode: String) {
         context.dataStore.edit { it[Keys.DEFAULT_SOURCE_LANG] = langCode.trim().lowercase() }
+    }
+
+    suspend fun updateAudiobookSpeed(speed: Float) {
+        context.dataStore.edit { it[Keys.AUDIOBOOK_SPEED] = speed.coerceIn(0.5f, 2.5f) }
+    }
+
+    suspend fun updateActiveVoiceId(voiceId: String) {
+        context.dataStore.edit { it[Keys.ACTIVE_VOICE_ID] = voiceId }
+    }
+
+    suspend fun updateActiveOnnxModelId(modelId: String) {
+        context.dataStore.edit { it[Keys.ACTIVE_ONNX_MODEL_ID] = modelId }
+    }
+
+    suspend fun updateRemoteCloneConfig(
+        enabled: Boolean,
+        apiUrl: String,
+        apiKey: String,
+        model: String
+    ) {
+        context.dataStore.edit {
+            it[Keys.REMOTE_CLONE_ENABLED] = enabled
+            it[Keys.REMOTE_CLONE_API_URL] = apiUrl.trim()
+            it[Keys.REMOTE_CLONE_API_KEY] = apiKey.trim()
+            it[Keys.REMOTE_CLONE_MODEL] = model.trim()
+        }
     }
 }

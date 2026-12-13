@@ -7,6 +7,12 @@ import com.lingoreader.app.parser.TxtParser
 import com.lingoreader.app.translation.LanguageSupport
 import com.lingoreader.app.translation.OfflineDictionary
 import com.lingoreader.app.translation.OnlineTranslator
+import com.lingoreader.app.tts.DecodedMonoAudio
+import com.lingoreader.app.tts.NovelAudiobookPlayer
+import com.lingoreader.app.tts.VoiceAudioUtils
+import java.io.File
+import kotlin.math.PI
+import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -245,5 +251,47 @@ class ParsersAndMorphTest {
         assertTrue("acqua" in itElision)
         val ruCase = LanguageSupport.generateMorphCandidates("книгами", AppLanguage.RU).map { it.first }
         assertTrue("книга" in ruCase)
+    }
+
+    @Test
+    fun audiobookSentenceExtractorSplitsMultilingualHtmlCleanly() {
+        val html = """
+            <h1>第一章 初遇</h1>
+            <p>春风拂过山岗。书页在阳光下轻轻翻动！“你好吗？”她微笑着问。</p>
+            <p>Mr. Smith walked into the quiet library. He opened an old book.</p>
+            <p>私は<ruby>図書館<rt>としょかん</rt></ruby>で本を読みます。とても面白いです。</p>
+        """.trimIndent()
+
+        val sentences = NovelAudiobookPlayer.extractChapterSentences(html)
+        assertTrue(sentences.size >= 6)
+        assertEquals("第一章 初遇", sentences[0])
+        assertTrue(sentences.any { it.contains("春风拂过山岗") })
+        assertTrue(sentences.any { it.contains("Mr. Smith walked into the quiet library.") })
+        // Ensure <rt> furigana was stripped so TTS doesn't read Kanji twice!
+        assertTrue(sentences.any { it.contains("私は図書館で本を読みます") && !it.contains("としょかん") })
+    }
+
+    @Test
+    fun voiceEmbeddingExtractorEstimatesPitchAndSerializesBinRoundTrip() {
+        val sr = 24000
+        val f0 = 200.0 // 200 Hz synthetic voiced tone
+        val samples = FloatArray(sr) { n ->
+            (0.6 * sin(2.0 * PI * f0 * n / sr)).toFloat()
+        }
+        val analysis = VoiceAudioUtils.analyzeVoiceAndBuildEmbedding(DecodedMonoAudio(samples, sr))
+        assertEquals(256, analysis.embedding256.size)
+        assertTrue("Expected F0 near 200Hz, got ${analysis.pitchHz}", analysis.pitchHz in 185f..215f)
+
+        val tempBin = File.createTempFile("test_speaker", ".bin")
+        try {
+            VoiceAudioUtils.writeFloatEmbeddingBin(tempBin, analysis.embedding256)
+            val loaded = VoiceAudioUtils.readFloatEmbeddingBin(tempBin)
+            assertNotNull(loaded)
+            assertEquals(256, loaded!!.size)
+            assertEquals(analysis.embedding256[0], loaded[0], 1e-4f)
+            assertEquals(analysis.embedding256[254], loaded[254], 1e-4f)
+        } finally {
+            tempBin.delete()
+        }
     }
 }

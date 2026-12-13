@@ -50,6 +50,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
@@ -109,6 +110,7 @@ import com.lingoreader.app.data.model.PageTurnMode
 import com.lingoreader.app.data.model.ParsedBook
 import com.lingoreader.app.data.model.ReaderFont
 import com.lingoreader.app.data.model.ReaderTheme
+import com.lingoreader.app.tts.NovelAudiobookPlayer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -121,7 +123,8 @@ fun ReaderScreen(
     container: AppContainer,
     onBack: () -> Unit,
     initialChapterOverride: Int = -1,
-    onOpenWordDetail: (Long) -> Unit = {}
+    onOpenWordDetail: (Long) -> Unit = {},
+    onOpenVoiceStudio: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val view = LocalView.current
@@ -129,6 +132,8 @@ fun ReaderScreen(
     val vocabList by container.vocabRepo.words.collectAsState()
     val playingAudioTag by container.ttsManager.playingTag.collectAsState()
     val dictPacks by container.dictPackManager.packs.collectAsState()
+    val audiobookState by container.audiobookPlayer.state.collectAsState()
+    val voices by container.voiceStudio.voices.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var book by remember { mutableStateOf<Book?>(null) }
@@ -203,9 +208,10 @@ fun ReaderScreen(
         }
     }
 
-    // Keep screen awake while Auto Page-Turn is running
-    DisposableEffect(view, isAutoTurning) {
-        view.keepScreenOn = isAutoTurning
+    // Keep screen awake while Auto Page-Turn OR Audiobook Listening is actively playing
+    val shouldKeepAwake = isAutoTurning || (audiobookState.isActive && audiobookState.isPlaying)
+    DisposableEffect(view, shouldKeepAwake) {
+        view.keepScreenOn = shouldKeepAwake
         onDispose {
             view.keepScreenOn = false
         }
@@ -282,7 +288,7 @@ fun ReaderScreen(
         }
     }
 
-    // Persist reading progress when leaving reader
+    // Persist reading progress & stop reader-bound audiobook when leaving reader
     DisposableEffect(bookId) {
         onDispose {
             val total = parsedBook?.chapters?.size ?: 1
@@ -290,6 +296,8 @@ fun ReaderScreen(
                 container.bookRepo.updateProgress(bookId, currentChapterIndex, currentScrollRatio, total)
             }
             container.ttsManager.stop()
+            container.audiobookPlayer.exitAudiobook()
+            container.audiobookPlayer.onRequestNextChapter = null
         }
     }
 
@@ -301,6 +309,11 @@ fun ReaderScreen(
         showQuickThemeBar = false
         val clean = word.trim()
         if (clean.isEmpty()) return
+
+        // Pause novel audiobook temporarily when user double-taps a word to inspect/pronounce it
+        if (audiobookState.isActive && audiobookState.isPlaying) {
+            container.audiobookPlayer.pause()
+        }
 
         if (settings.autoPronounceOnTap) {
             container.ttsManager.speak(
@@ -489,8 +502,13 @@ fun ReaderScreen(
         )
     }
 
-    // Intercept system Back when popup, selection, or chrome is active so tap highlight & popup dismiss cleanly first
-    BackHandler(enabled = popupState != null || activeSelection != null || showChrome) {
+    // Intercept system Back when popup, selection, expanded audiobook sheet, or chrome is active
+    BackHandler(
+        enabled = popupState != null ||
+            activeSelection != null ||
+            (audiobookState.isActive && audiobookState.isPanelExpanded) ||
+            showChrome
+    ) {
         when {
             popupState != null -> {
                 container.ttsManager.stop()
@@ -499,6 +517,9 @@ fun ReaderScreen(
             activeSelection != null -> {
                 activeSelection = null
                 webViewRef?.evaluateJavascript("window.clearSelection && window.clearSelection();", null)
+            }
+            audiobookState.isActive && audiobookState.isPanelExpanded -> {
+                container.audiobookPlayer.setPanelExpanded(false)
             }
             showChrome -> {
                 showChrome = false
@@ -514,7 +535,55 @@ fun ReaderScreen(
         Color(AndroidColor.parseColor(settings.readerTheme.textHex))
     }
 
-    fun switchChapter(newIdx: Int, openAtLastPage: Boolean = false) {
+    fun launchAudiobookForChapter(
+        chIdx: Int,
+        startFromCurrentPage: Boolean,
+        expandPanel: Boolean
+    ) {
+        val chapters = parsedBook?.chapters ?: return
+        val ch = chapters.getOrNull(chIdx) ?: return
+        isAutoTurning = false
+        showChrome = false
+        showQuickThemeBar = false
+        popupState = null
+
+        val wv = webViewRef
+        if (startFromCurrentPage && wv != null && currentPageIndex > 0) {
+            wv.evaluateJavascript("window.getFirstVisibleTextSnippet ? window.getFirstVisibleTextSnippet() : ''") { rawJson ->
+                val snippet = runCatching { gson.fromJson(rawJson, String::class.java) }.getOrNull().orEmpty().trim()
+                val sentences = NovelAudiobookPlayer.extractChapterSentences(ch.htmlContent)
+                val matchedIdx = if (snippet.length >= 3) {
+                    val probe = snippet.take(14)
+                    sentences.indexOfFirst { it.contains(probe) }.takeIf { it >= 0 } ?: 0
+                } else 0
+                container.audiobookPlayer.startOrLoadChapter(
+                    bookId = bookId,
+                    bookTitle = book?.title.orEmpty(),
+                    bookLanguage = effectiveBookLang.code,
+                    chapterIndex = ch.index,
+                    chapterTitle = ch.title,
+                    chapterHtml = ch.htmlContent,
+                    startSentenceIndex = matchedIdx,
+                    autoPlay = true,
+                    expandPanel = expandPanel
+                )
+            }
+        } else {
+            container.audiobookPlayer.startOrLoadChapter(
+                bookId = bookId,
+                bookTitle = book?.title.orEmpty(),
+                bookLanguage = effectiveBookLang.code,
+                chapterIndex = ch.index,
+                chapterTitle = ch.title,
+                chapterHtml = ch.htmlContent,
+                startSentenceIndex = 0,
+                autoPlay = true,
+                expandPanel = expandPanel
+            )
+        }
+    }
+
+    fun switchChapter(newIdx: Int, openAtLastPage: Boolean = false, continueAudiobook: Boolean = false) {
         val chapters = parsedBook?.chapters ?: return
         val clamped = newIdx.coerceIn(0, chapters.size - 1)
         if (clamped == currentChapterIndex) return
@@ -527,6 +596,48 @@ fun ReaderScreen(
         pendingRestoreScroll = if (openAtLastPage) -1f else 0f
         scope.launch {
             container.bookRepo.updateProgress(bookId, clamped, currentScrollRatio, chapters.size)
+        }
+        if (continueAudiobook || audiobookState.isActive) {
+            launchAudiobookForChapter(
+                chIdx = clamped,
+                startFromCurrentPage = false,
+                expandPanel = audiobookState.isPanelExpanded
+            )
+        }
+    }
+
+    // Automatic next-chapter continuation when audiobook finishes reading the current chapter
+    DisposableEffect(parsedBook, currentChapterIndex, effectiveBookLang.code) {
+        container.audiobookPlayer.onRequestNextChapter = {
+            val totalCh = parsedBook?.chapters?.size ?: 1
+            if (currentChapterIndex < totalCh - 1) {
+                switchChapter(currentChapterIndex + 1, openAtLastPage = false, continueAudiobook = true)
+            } else {
+                container.audiobookPlayer.pause()
+                scope.launch { snackbarHostState.showSnackbar("已为您朗读完本书全部章节") }
+            }
+        }
+        onDispose {}
+    }
+
+    // Live-sync spoken sentence highlight & automatic horizontal page turn into WebView
+    LaunchedEffect(
+        audiobookState.isActive,
+        audiobookState.currentSentenceIndex,
+        audiobookState.currentSentenceText,
+        loadedChapterKey,
+        webViewRef
+    ) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (loadedChapterKey.isEmpty()) return@LaunchedEffect
+        if (audiobookState.isActive && audiobookState.currentSentenceText.isNotBlank()) {
+            val sentJson = gson.toJson(audiobookState.currentSentenceText)
+            wv.evaluateJavascript(
+                "window.highlightTtsSentence && window.highlightTtsSentence($sentJson, ${audiobookState.currentSentenceIndex});",
+                null
+            )
+        } else {
+            wv.evaluateJavascript("window.clearTtsHighlight && window.clearTtsHighlight();", null)
         }
     }
 
@@ -602,6 +713,13 @@ fun ReaderScreen(
                                     super.onPageFinished(view, url)
                                     if (view != null) {
                                         pushHighlightsToWebView(view)
+                                        if (audiobookState.isActive && audiobookState.currentSentenceText.isNotBlank()) {
+                                            val sJson = gson.toJson(audiobookState.currentSentenceText)
+                                            view.evaluateJavascript(
+                                                "window.highlightTtsSentence && window.highlightTtsSentence($sJson, ${audiobookState.currentSentenceIndex});",
+                                                null
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -615,6 +733,8 @@ fun ReaderScreen(
                                             if (popupState != null) {
                                                 container.ttsManager.stop()
                                                 popupState = null
+                                            } else if (audiobookState.isActive && audiobookState.isPanelExpanded) {
+                                                container.audiobookPlayer.setPanelExpanded(false)
                                             } else {
                                                 val nextChrome = !showChrome
                                                 showChrome = nextChrome
@@ -856,6 +976,31 @@ fun ReaderScreen(
                                     )
                                 }
                             }
+                            // Quick Fanqie-style In-Reader Audiobook ("听书") button in Top Bar
+                            IconButton(
+                                onClick = {
+                                    if (audiobookState.isActive) {
+                                        showChrome = false
+                                        container.audiobookPlayer.setPanelExpanded(true)
+                                    } else {
+                                        launchAudiobookForChapter(
+                                            chIdx = currentChapterIndex,
+                                            startFromCurrentPage = true,
+                                            expandPanel = true
+                                        )
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Headphones,
+                                    contentDescription = "AI 听书",
+                                    tint = if (audiobookState.isActive) {
+                                        MaterialTheme.colorScheme.secondary
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                )
+                            }
                             // Quick toggle double-tap word lookup
                             IconButton(
                                 onClick = {
@@ -1005,7 +1150,7 @@ fun ReaderScreen(
 
                             Spacer(Modifier.height(4.dp))
 
-                            // 4-Action Novel Reader Bottom Row: 目录 | 自动翻页 | 主题字号 | 翻页与排版
+                            // 5-Action Novel Reader Bottom Row (Fanqie-style: 目录 | AI 听书 | 自动翻页 | 主题字号 | 翻页设置)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceAround,
@@ -1016,6 +1161,24 @@ fun ReaderScreen(
                                     label = "目录",
                                     active = false,
                                     onClick = { showTocSheet = true }
+                                )
+                                BottomChromeAction(
+                                    icon = Icons.Rounded.Headphones,
+                                    label = if (audiobookState.isActive) "听书中" else "AI 听书",
+                                    active = audiobookState.isActive,
+                                    onClick = {
+                                        if (audiobookState.isActive) {
+                                            showChrome = false
+                                            showQuickThemeBar = false
+                                            container.audiobookPlayer.setPanelExpanded(true)
+                                        } else {
+                                            launchAudiobookForChapter(
+                                                chIdx = currentChapterIndex,
+                                                startFromCurrentPage = true,
+                                                expandPanel = true
+                                            )
+                                        }
+                                    }
                                 )
                                 BottomChromeAction(
                                     icon = if (isAutoTurning) Icons.Rounded.Pause else Icons.Rounded.Timer,
@@ -1099,6 +1262,68 @@ fun ReaderScreen(
                             }
                         }
                     }
+                }
+
+                // Fanqie-Style Floating Mini Audiobook Bar (read-along mode!)
+                val currentActiveVoice = remember(voices, settings.activeVoiceId) {
+                    voices.firstOrNull { it.id == settings.activeVoiceId } ?: voices.first()
+                }
+                AnimatedVisibility(
+                    visible = audiobookState.isActive &&
+                        !audiobookState.isPanelExpanded &&
+                        !showChrome &&
+                        popupState == null &&
+                        activeSelection == null,
+                    enter = fadeIn() + slideInVertically { it },
+                    exit = fadeOut() + slideOutVertically { it },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    FanqieMiniAudiobookBar(
+                        state = audiobookState,
+                        activeVoice = currentActiveVoice,
+                        onExpand = { container.audiobookPlayer.setPanelExpanded(true) },
+                        onTogglePlay = { container.audiobookPlayer.togglePlayPause() },
+                        onNextSentence = { container.audiobookPlayer.skipNextSentence() },
+                        onExit = { container.audiobookPlayer.exitAudiobook() }
+                    )
+                }
+
+                // Fanqie-Style Half-Screen Audiobook Control Deck (keeps novel text & highlight visible above!)
+                AnimatedVisibility(
+                    visible = audiobookState.isActive &&
+                        audiobookState.isPanelExpanded &&
+                        popupState == null,
+                    enter = fadeIn() + slideInVertically { it },
+                    exit = fadeOut() + slideOutVertically { it },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    FanqieExpandedAudiobookPanel(
+                        state = audiobookState,
+                        voices = voices,
+                        activeVoiceId = settings.activeVoiceId,
+                        hasPrevChapter = currentChapterIndex > 0,
+                        hasNextChapter = currentChapterIndex < chapters.size - 1,
+                        onCollapseToReadAlong = { container.audiobookPlayer.setPanelExpanded(false) },
+                        onExit = { container.audiobookPlayer.exitAudiobook() },
+                        onTogglePlay = { container.audiobookPlayer.togglePlayPause() },
+                        onPrevSentence = { container.audiobookPlayer.skipPrevSentence() },
+                        onNextSentence = { container.audiobookPlayer.skipNextSentence() },
+                        onSeekSentence = { idx -> container.audiobookPlayer.seekToSentence(idx) },
+                        onPrevChapter = { switchChapter(currentChapterIndex - 1, openAtLastPage = false, continueAudiobook = true) },
+                        onNextChapter = { switchChapter(currentChapterIndex + 1, openAtLastPage = false, continueAudiobook = true) },
+                        onSpeedChange = { sp -> container.audiobookPlayer.setSpeed(sp) },
+                        onSelectVoice = { v ->
+                            scope.launch {
+                                container.settingsRepo.updateActiveVoiceId(v.id)
+                                container.audiobookPlayer.onVoiceOrModelChanged()
+                            }
+                        },
+                        onSleepModeChange = { mode -> container.audiobookPlayer.setSleepTimer(mode) },
+                        onOpenVoiceStudio = {
+                            container.audiobookPlayer.pause()
+                            onOpenVoiceStudio()
+                        }
+                    )
                 }
 
                 // Floating Translation Popup Card

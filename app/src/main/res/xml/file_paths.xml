@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="exports" path="exports/" />
+    <cache-path name="tts_exports" path="tts_exports/" />
     <files-path name="books" path="books/" />
+    <files-path name="voices" path="voices/" />
 </paths>
