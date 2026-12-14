@@ -9,6 +9,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.lingoreader.app.data.model.Book
 import com.lingoreader.app.data.model.BookFormat
+import com.lingoreader.app.data.model.BookShelf
 import com.lingoreader.app.data.model.DailyStudyStat
 import com.lingoreader.app.data.model.VocabContext
 import com.lingoreader.app.data.model.VocabWord
@@ -28,9 +29,10 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DATABASE_NAME = "lingoreader_app.db"
-        private const val DATABASE_VERSION = 4
+        private const val DATABASE_VERSION = 5
 
         private const val TABLE_BOOKS = "books"
+        private const val TABLE_BOOK_SHELVES = "book_shelves"
         private const val TABLE_VOCAB = "vocab_words"
         private const val TABLE_DICT_CACHE = "dict_cache"
         private const val TABLE_STUDY_LOGS = "study_logs"
@@ -52,11 +54,14 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 file_size INTEGER NOT NULL DEFAULT 0,
                 added_at INTEGER NOT NULL,
                 last_read_at INTEGER NOT NULL DEFAULT 0,
-                language TEXT NOT NULL DEFAULT 'en'
+                language TEXT NOT NULL DEFAULT 'en',
+                shelf_id TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_books_last_read ON $TABLE_BOOKS(last_read_at DESC, added_at DESC)")
+        db.execSQL("CREATE INDEX idx_books_shelf ON $TABLE_BOOKS(shelf_id)")
+        createBookShelvesTable(db)
 
         db.execSQL(
             """
@@ -122,6 +127,24 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(
             runCatching { db.execSQL("ALTER TABLE $TABLE_VOCAB ADD COLUMN language TEXT NOT NULL DEFAULT 'en'") }
             runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_vocab_lang ON $TABLE_VOCAB(language)") }
         }
+        if (oldVersion < 5) {
+            runCatching { db.execSQL("ALTER TABLE $TABLE_BOOKS ADD COLUMN shelf_id TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_books_shelf ON $TABLE_BOOKS(shelf_id)") }
+            createBookShelvesTable(db)
+        }
+    }
+
+    private fun createBookShelvesTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_BOOK_SHELVES (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createDictCacheTable(db: SQLiteDatabase) {
@@ -247,8 +270,73 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put("added_at", book.addedAt)
             put("last_read_at", book.lastReadAt)
             put("language", book.language.ifBlank { "en" })
+            put("shelf_id", book.shelfId.trim())
         }
         writableDatabase.insertWithOnConflict(TABLE_BOOKS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getAllShelves(): List<BookShelf> {
+        val list = mutableListOf<BookShelf>()
+        readableDatabase.rawQuery(
+            "SELECT id, name, sort_order, created_at FROM $TABLE_BOOK_SHELVES ORDER BY sort_order ASC, created_at ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    BookShelf(
+                        id = c.getString(0),
+                        name = c.getString(1),
+                        sortOrder = c.getInt(2),
+                        createdAt = c.getLong(3)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun upsertShelf(shelf: BookShelf) {
+        val cv = ContentValues().apply {
+            put("id", shelf.id)
+            put("name", shelf.name.trim())
+            put("sort_order", shelf.sortOrder)
+            put("created_at", shelf.createdAt)
+        }
+        writableDatabase.insertWithOnConflict(TABLE_BOOK_SHELVES, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun renameShelf(shelfId: String, newName: String) {
+        val cv = ContentValues().apply { put("name", newName.trim()) }
+        writableDatabase.update(TABLE_BOOK_SHELVES, cv, "id = ?", arrayOf(shelfId))
+    }
+
+    fun deleteShelf(shelfId: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply { put("shelf_id", "") }
+            db.update(TABLE_BOOKS, cv, "shelf_id = ?", arrayOf(shelfId))
+            db.delete(TABLE_BOOK_SHELVES, "id = ?", arrayOf(shelfId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun updateBooksShelf(bookIds: Collection<String>, shelfId: String) {
+        if (bookIds.isEmpty()) return
+        val db = writableDatabase
+        val target = shelfId.trim()
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply { put("shelf_id", target) }
+            for (id in bookIds) {
+                db.update(TABLE_BOOKS, cv, "id = ?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun updateBookLanguage(bookId: String, langCode: String) {
@@ -288,7 +376,8 @@ class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(
             fileSize = getLong(getColumnIndexOrThrow("file_size")),
             addedAt = getLong(getColumnIndexOrThrow("added_at")),
             lastReadAt = getLong(getColumnIndexOrThrow("last_read_at")),
-            language = getStringOrDefault("language", "en")
+            language = getStringOrDefault("language", "en"),
+            shelfId = getStringOrDefault("shelf_id", "")
         )
     }
 

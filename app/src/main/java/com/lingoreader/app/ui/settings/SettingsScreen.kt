@@ -1,13 +1,18 @@
 package com.lingoreader.app.ui.settings
 
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,20 +21,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.MenuBook
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -43,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -54,8 +61,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -68,14 +73,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lingoreader.app.AppContainer
 import com.lingoreader.app.data.model.AppLanguage
-import com.lingoreader.app.data.model.AppSettings
 import com.lingoreader.app.data.model.OnlineEngine
 import com.lingoreader.app.data.model.PageTurnMode
 import com.lingoreader.app.data.model.ReaderTheme
@@ -92,6 +101,14 @@ fun SettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var dictWordCount by remember { mutableIntStateOf(container.offlineDictionary.getWordCount()) }
+
+    var showPageTurnPicker by remember { mutableStateOf(false) }
+    var showTargetLangSheet by remember { mutableStateOf(false) }
+    var showDictPacksSheet by remember { mutableStateOf(false) }
+    var showOnlineAiSheet by remember { mutableStateOf(false) }
+    var showVoicePrefsSheet by remember { mutableStateOf(false) }
+    var showGuideDialog by remember { mutableStateOf(false) }
+
     var packLangToImport by remember { mutableStateOf<AppLanguage?>(null) }
     var showLocalPackLangPicker by remember { mutableStateOf(false) }
 
@@ -103,21 +120,12 @@ fun SettingsScreen(
         scope.launch {
             val res = container.dictPackManager.importPackFromUri(targetLang, uri)
             res.onSuccess { cnt ->
-                snackbarHostState.showSnackbar("已导入${targetLang.label}离线词包（共 $cnt 词条）")
+                snackbarHostState.showSnackbar("已导入${targetLang.label}离线词包（$cnt 词条）")
             }.onFailure { err ->
                 snackbarHostState.showSnackbar("导入词包失败：${err.message}")
             }
         }
     }
-
-    // Local editable AI form state synced when settings load
-    var aiEnabled by remember(settings.aiEnabled) { mutableStateOf(settings.aiEnabled) }
-    var aiBaseUrl by remember(settings.aiBaseUrl) { mutableStateOf(settings.aiBaseUrl) }
-    var aiApiKey by remember(settings.aiApiKey) { mutableStateOf(settings.aiApiKey) }
-    var aiModel by remember(settings.aiModel) { mutableStateOf(settings.aiModel) }
-    var showApiKey by remember { mutableStateOf(false) }
-    var isTestingAi by remember { mutableStateOf(false) }
-    var aiTestResult by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         container.offlineDictionary.ensureReady()
@@ -125,19 +133,26 @@ fun SettingsScreen(
         container.dictPackManager.scanInstalledPacks()
     }
 
+    val currentTargetLang = AppLanguage.fromCode(settings.targetLanguage.ifBlank { "zh" })
+    val installedPackCount = remember(dictPacks) { dictPacks.values.count { it.isInstalled } }
+
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "设置",
-                        style = MaterialTheme.typography.headlineMedium.copy(fontSize = 22.sp)
-                    )
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .statusBarsPadding()
+                    .height(46.dp)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "设置",
+                    style = MaterialTheme.typography.headlineMedium
                 )
-            )
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
@@ -145,194 +160,71 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Multilingual Target Language & On-Demand Offline Dictionary Packs
+            // 1. General Mode (1 crisp row, zero duplication)
             item {
-                val currentTarget = AppLanguage.fromCode(settings.targetLanguage.ifBlank { "zh" })
-                SectionCard(title = "多语种互译与按需离线语言包") {
-                    Text(
-                        text = "默认译入目标语种（查词与划句翻译目标）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                SlimSettingsGroup(header = "通用") {
+                    SlimSwitchRow(
+                        title = "启用单词本与查词学习",
+                        subtitle = if (settings.vocabModuleEnabled) {
+                            "开启中：显示单词本、双击查词与生词划线"
+                        } else {
+                            "已关闭：作为纯净通用阅读器（原有生词保留）"
+                        },
+                        checked = settings.vocabModuleEnabled,
+                        onCheckedChange = { enabled ->
+                            scope.launch { container.settingsRepo.updateVocabModuleEnabled(enabled) }
+                        }
                     )
-                    Spacer(Modifier.height(6.dp))
+                }
+            }
+
+            // 2. Reading & Page Turning (Single-line minimalist rows)
+            item {
+                SlimSettingsGroup(header = "阅读与翻页") {
+                    // Paper theme dots
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 13.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        AppLanguage.TARGET_LANGUAGES.forEach { lang ->
-                            FilterChip(
-                                selected = currentTarget == lang,
-                                onClick = {
-                                    scope.launch {
-                                        container.settingsRepo.updateTargetLanguage(lang.code)
-                                        snackbarHostState.showSnackbar("全局译入语种已切换为：${lang.label}")
-                                    }
-                                },
-                                label = { Text("${lang.label} (${lang.badge})") }
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
-
-                    // Built-in English <-> Chinese ECDICT status
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column {
+                        Text("阅读背景", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = if (dictWordCount > 0) "英语 ⇄ 中文 核心离线词库（内置）" else "正在初始化内置离线词库...",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            Text(
-                                text = if (dictWordCount > 0) {
-                                    "已内置 $dictWordCount 词条 + 33,867 词形还原，免下载断网毫秒查词"
-                                } else {
-                                    "包含四六级、考研、雅思、托福、GRE 与牛津核心词汇"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
+                                text = settings.readerTheme.label,
+                                fontSize = 11.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = "按需下载多语种离线词包（保持安装包仅 ~6.8MB，用哪门语言下哪门）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(Modifier.height(8.dp))
-
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AppLanguage.DOWNLOADABLE_PACKS.forEach { lang ->
-                            val info = dictPacks[lang.code]
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(5.dp),
-                                                    color = MaterialTheme.colorScheme.primaryContainer
-                                                ) {
-                                                    Text(
-                                                        text = lang.badge,
-                                                        style = MaterialTheme.typography.labelMedium.copy(
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.Bold
-                                                        ),
-                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                                    )
-                                                }
-                                                Text(
-                                                    text = "${lang.label} · ${lang.nativeName}",
-                                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
-                                                )
-                                            }
-                                            Spacer(Modifier.height(2.dp))
-                                            val subtitle = when {
-                                                info?.isInstalled == true ->
-                                                    "已就绪 · ${info.wordCount} 词条 (${formatPackSize(info.sizeBytes)}) · 支持断网毫秒查词"
-                                                info?.isDownloading == true ->
-                                                    "正在高速下载 ${(info.progress * 100).toInt()}%..."
-                                                !info?.error.isNullOrBlank() ->
-                                                    info?.error.orEmpty()
-                                                else -> lang.packDesc
-                                            }
-                                            Text(
-                                                text = subtitle,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (!info?.error.isNullOrBlank()) {
-                                                    MaterialTheme.colorScheme.error
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                }
-                                            )
-                                        }
-
-                                        Spacer(Modifier.width(8.dp))
-
-                                        when {
-                                            info?.isDownloading == true -> {
-                                                TextButton(
-                                                    onClick = { container.dictPackManager.cancelDownload(lang.code) },
-                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                                ) {
-                                                    Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(15.dp))
-                                                    Spacer(Modifier.width(2.dp))
-                                                    Text("取消", fontSize = 12.sp)
-                                                }
-                                            }
-                                            info?.isInstalled == true -> {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Icon(
-                                                        Icons.Rounded.CheckCircle,
-                                                        contentDescription = "已安装",
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(19.dp)
-                                                    )
-                                                    IconButton(
-                                                        onClick = {
-                                                            scope.launch {
-                                                                container.dictPackManager.deletePack(lang)
-                                                                snackbarHostState.showSnackbar("已卸载${lang.label}离线词包")
-                                                            }
-                                                        },
-                                                        modifier = Modifier.size(32.dp)
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Rounded.DeleteOutline,
-                                                            contentDescription = "卸载词包",
-                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            modifier = Modifier.size(18.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            else -> {
-                                                OutlinedButton(
-                                                    onClick = { container.dictPackManager.downloadPack(lang) },
-                                                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
-                                                    modifier = Modifier.height(32.dp)
-                                                ) {
-                                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(14.dp))
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text("下载", fontSize = 12.sp)
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    if (info?.isDownloading == true) {
-                                        Spacer(Modifier.height(6.dp))
-                                        LinearProgressIndicator(
-                                            progress = { info.progress.coerceIn(0.02f, 1f) },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(4.dp)
+                            ReaderTheme.entries.forEach { theme ->
+                                val selected = settings.readerTheme == theme
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(AndroidColor.parseColor(theme.bgHex)))
+                                        .border(
+                                            width = if (selected) 1.6.dp else 0.7.dp,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                            shape = CircleShape
+                                        )
+                                        .clickable {
+                                            scope.launch { container.settingsRepo.updateReaderTheme(theme) }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            Icons.Rounded.Check,
+                                            contentDescription = theme.label,
+                                            tint = Color(AndroidColor.parseColor(theme.textHex)),
+                                            modifier = Modifier.size(11.dp)
                                         )
                                     }
                                 }
@@ -340,400 +232,631 @@ fun SettingsScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = { showLocalPackLangPicker = true },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("从本地导入自定义词典包 (.zdb / .db)")
-                    }
-                }
-            }
+                    SlimDivider()
 
-            // 2. Online Phrase/Sentence Translation Engine
-            item {
-                SectionCard(title = "在线划词 / 划句翻译引擎") {
-                    OnlineEngine.entries.forEach { engine ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    scope.launch { container.settingsRepo.updateOnlineEngine(engine) }
-                                }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = settings.onlineEngine == engine,
-                                onClick = {
-                                    scope.launch { container.settingsRepo.updateOnlineEngine(engine) }
-                                }
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Column {
-                                Text(engine.label, style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    engine.desc,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 3. Optional Custom AI Translation (OpenAI-compatible)
-            item {
-                SectionCard(title = "自定义 AI 语境翻译（选配）") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("划句优先使用 AI 翻译", style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                "支持 DeepSeek、通义千问、OpenAI 等兼容接口，结合语境讲解",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Switch(
-                            checked = aiEnabled,
-                            onCheckedChange = { checked ->
-                                aiEnabled = checked
-                                scope.launch {
-                                    container.settingsRepo.updateAiConfig(checked, aiBaseUrl, aiApiKey, aiModel)
-                                }
-                            }
-                        )
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    Text("快捷预设：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = aiBaseUrl.contains("deepseek", true),
-                            onClick = {
-                                aiBaseUrl = "https://api.deepseek.com/v1"
-                                aiModel = "deepseek-chat"
-                            },
-                            label = { Text("DeepSeek", fontSize = 12.sp) }
-                        )
-                        FilterChip(
-                            selected = aiBaseUrl.contains("dashscope", true),
-                            onClick = {
-                                aiBaseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-                                aiModel = "qwen-turbo"
-                            },
-                            label = { Text("通义千问", fontSize = 12.sp) }
-                        )
-                        FilterChip(
-                            selected = aiBaseUrl.contains("openai.com", true),
-                            onClick = {
-                                aiBaseUrl = "https://api.openai.com/v1"
-                                aiModel = "gpt-4o-mini"
-                            },
-                            label = { Text("OpenAI", fontSize = 12.sp) }
-                        )
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = aiBaseUrl,
-                        onValueChange = { aiBaseUrl = it },
-                        label = { Text("API Base URL") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = aiApiKey,
-                        onValueChange = { aiApiKey = it },
-                        label = { Text("API Key") },
-                        singleLine = true,
-                        visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showApiKey = !showApiKey }) {
-                                Icon(
-                                    imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = "显示或隐藏 Key"
-                                )
-                            }
+                    SlimStepperRow(
+                        title = "默认字号",
+                        valueText = "${settings.fontSizeSp}",
+                        onDecrement = {
+                            scope.launch { container.settingsRepo.updateFontSize(settings.fontSizeSp - 1) }
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        onIncrement = {
+                            scope.launch { container.settingsRepo.updateFontSize(settings.fontSizeSp + 1) }
+                        }
                     )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = aiModel,
-                        onValueChange = { aiModel = it },
-                        label = { Text("模型名称 (Model)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+
+                    SlimDivider()
+
+                    SlimNavRow(
+                        title = "翻页动画",
+                        valueText = settings.pageTurnMode.label,
+                        onClick = { showPageTurnPicker = true }
                     )
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    container.settingsRepo.updateAiConfig(aiEnabled, aiBaseUrl, aiApiKey, aiModel)
-                                    snackbarHostState.showSnackbar("AI 翻译配置已保存")
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("保存配置")
-                        }
-                        OutlinedButton(
-                            enabled = !isTestingAi && aiApiKey.isNotBlank(),
-                            onClick = {
-                                scope.launch {
-                                    isTestingAi = true
-                                    aiTestResult = null
-                                    container.settingsRepo.updateAiConfig(aiEnabled, aiBaseUrl, aiApiKey, aiModel)
-                                    val tempSettings = settings.copy(
-                                        aiEnabled = true,
-                                        aiBaseUrl = aiBaseUrl,
-                                        aiApiKey = aiApiKey,
-                                        aiModel = aiModel
-                                    )
-                                    val res = container.translationService.requestAiExplanation(
-                                        "serendipity",
-                                        "Finding that rare bookshop was pure serendipity.",
-                                        tempSettings
-                                    )
-                                    isTestingAi = false
-                                    aiTestResult = res.fold(
-                                        onSuccess = { "连接成功：\n$it" },
-                                        onFailure = { "连接失败：${it.message}" }
-                                    )
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (isTestingAi) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("测试连接")
-                            }
-                        }
-                    }
-                    if (!aiTestResult.isNullOrBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                        ) {
-                            Text(
-                                text = aiTestResult!!,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
-                    }
-                }
-            }
 
-            // 4. Pronunciation Settings (Multilingual Real Human Voice + TTS fallback)
-            item {
-                SectionCard(title = "多语种原声发音与朗读") {
-                    SettingSwitchRow(
-                        title = "优先使用原声语音（推荐）",
-                        subtitle = "自动获取英(美/英)、日、韩、德、西、法、葡、俄等纯正音频并缓存到本地，断网自动回退系统多语 TTS",
-                        checked = settings.preferHumanVoice,
-                        onCheckedChange = { scope.launch { container.settingsRepo.updatePreferHumanVoice(it) } }
+                    SlimDivider()
+
+                    SlimStepperRow(
+                        title = "自动翻页间隔",
+                        valueText = "${settings.autoTurnIntervalSec}s",
+                        onDecrement = {
+                            val next = (settings.autoTurnIntervalSec - 2).coerceAtLeast(2)
+                            scope.launch { container.settingsRepo.updateAutoTurnIntervalSec(next) }
+                        },
+                        onIncrement = {
+                            val next = (settings.autoTurnIntervalSec + 2).coerceAtMost(60)
+                            scope.launch { container.settingsRepo.updateAutoTurnIntervalSec(next) }
+                        }
                     )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilterChip(
-                            selected = settings.ttsAccent == "US",
-                            onClick = {
-                                scope.launch { container.settingsRepo.updateTtsSettings("US", settings.ttsSpeed) }
-                            },
-                            label = { Text("默认美音 (US)") }
-                        )
-                        FilterChip(
-                            selected = settings.ttsAccent == "UK",
-                            onClick = {
-                                scope.launch { container.settingsRepo.updateTtsSettings("UK", settings.ttsSpeed) }
-                            },
-                            label = { Text("默认英音 (UK)") }
-                        )
-                        Spacer(Modifier.weight(1f))
-                        OutlinedButton(
-                            onClick = {
-                                container.ttsManager.speak(
-                                    text = "serendipity",
-                                    accent = settings.ttsAccent,
-                                    speed = settings.ttsSpeed,
-                                    preferHumanVoice = settings.preferHumanVoice
-                                )
-                            },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("试听", fontSize = 13.sp)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    var speedDraft by remember(settings.ttsSpeed) { mutableFloatStateOf(settings.ttsSpeed) }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("语速", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(44.dp))
-                        Slider(
-                            value = speedDraft,
-                            onValueChange = { speedDraft = it },
-                            onValueChangeFinished = {
-                                scope.launch { container.settingsRepo.updateTtsSettings(settings.ttsAccent, speedDraft) }
-                            },
-                            valueRange = 0.75f..1.35f,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text("%.2fx".format(speedDraft), style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(44.dp))
-                    }
-                }
-            }
 
-            // 5. Reading behavior defaults (Theme, Font Size, Page Turn Mode, Volume Key, Auto Turn, Double Tap)
-            item {
-                SectionCard(title = "阅读排版与翻页偏好") {
-                    Text("默认阅读主题", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ReaderTheme.entries.forEach { theme ->
-                            FilterChip(
-                                selected = settings.readerTheme == theme,
-                                onClick = { scope.launch { container.settingsRepo.updateReaderTheme(theme) } },
-                                label = { Text(theme.label) }
-                            )
-                        }
-                    }
+                    SlimDivider()
 
-                    Spacer(Modifier.height(10.dp))
-                    var fontDraft by remember(settings.fontSizeSp) { mutableFloatStateOf(settings.fontSizeSp.toFloat()) }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("字号", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(44.dp))
-                        Slider(
-                            value = fontDraft,
-                            onValueChange = { fontDraft = it },
-                            onValueChangeFinished = {
-                                scope.launch { container.settingsRepo.updateFontSize(fontDraft.toInt()) }
-                            },
-                            valueRange = 14f..30f,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text("${fontDraft.toInt()}px", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(44.dp))
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-                    Text("翻页动画模式", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PageTurnMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = settings.pageTurnMode == mode,
-                                onClick = { scope.launch { container.settingsRepo.updatePageTurnMode(mode) } },
-                                label = { Text(mode.label) }
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-                    var autoTurnDraft by remember(settings.autoTurnIntervalSec) { mutableFloatStateOf(settings.autoTurnIntervalSec.toFloat()) }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("自动翻页", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(64.dp))
-                        Slider(
-                            value = autoTurnDraft,
-                            onValueChange = { autoTurnDraft = it },
-                            onValueChangeFinished = {
-                                scope.launch { container.settingsRepo.updateAutoTurnIntervalSec(autoTurnDraft.toInt()) }
-                            },
-                            valueRange = 2f..60f,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text("${autoTurnDraft.toInt()}秒", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(42.dp))
-                    }
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    SettingSwitchRow(
+                    SlimSwitchRow(
                         title = "音量键翻页",
-                        subtitle = "阅读时按音量下键下一页，音量上键上一页",
                         checked = settings.volumeKeyPaging,
                         onCheckedChange = { scope.launch { container.settingsRepo.updateVolumeKeyPaging(it) } }
                     )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    SettingSwitchRow(
-                        title = "双击单词弹出翻译小窗",
-                        subtitle = "支持英/日/韩/德/西/法/葡/意/俄/中 10 语种智能分词查词，单击两侧流畅翻页",
-                        checked = settings.tapToTranslate,
-                        onCheckedChange = { scope.launch { container.settingsRepo.updateTapToTranslate(it) } }
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    SettingSwitchRow(
-                        title = "正文中高亮已收藏生词",
-                        subtitle = "再次遇到生词本中的单词时显示下划虚线提示",
-                        checked = settings.highlightVocab,
-                        onCheckedChange = { scope.launch { container.settingsRepo.updateHighlightVocab(it) } }
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    SettingSwitchRow(
-                        title = "查词时自动朗读原声发音",
-                        subtitle = "每次双击任意语种单词立即播放对应语种纯正读音",
-                        checked = settings.autoPronounceOnTap,
-                        onCheckedChange = { scope.launch { container.settingsRepo.updateAutoPronounce(it) } }
-                    )
                 }
             }
 
-            // 6. About & Tips
+            // 3. Dictionary & Lookup (Collapsed cleanly when in Pure Reader mode)
             item {
-                SectionCard(title = "使用技巧") {
-                    Row(verticalAlignment = Alignment.Top) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.MenuBook,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
+                AnimatedVisibility(visible = settings.vocabModuleEnabled) {
+                    SlimSettingsGroup(header = "查词与词库") {
+                        SlimSwitchRow(
+                            title = "双击单词查词",
+                            checked = settings.tapToTranslate,
+                            onCheckedChange = { scope.launch { container.settingsRepo.updateTapToTranslate(it) } }
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "• 十语种原版阅读与互译：支持英语、日语、韩语、德语、西班牙语、法语、葡萄牙语、意大利语、俄语及中文，导入书籍自动识别语种，也可在阅读顶栏随时切换「源语种 → 目标语种」。\n" +
-                                "• 按需下载离线语言包：基础安装包保持约 6.8MB 超轻量，按需下载任意语种离线词包后，无网也能毫秒查词与词形还原。\n" +
-                                "• 小说式左右翻页：支持覆盖、仿真、平移、淡入淡出、无动画 5 种模式；支持音量键翻页与定时自动翻页。\n" +
-                                "• 双击智能分词查词：内置 Intl.Segmenter 无空格日/汉分词与欧韩词尾还原，双击任意单词即刻弹出详尽释义与原声发音。\n" +
-                                "• 多语种单词本复习：内置十语种自由互译台、按语种筛选、SM-2 遗忘曲线记忆卡片与 5 种复习测验。",
-                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+
+                        SlimDivider()
+
+                        SlimSwitchRow(
+                            title = "正文高亮生词下划线",
+                            checked = settings.highlightVocab,
+                            onCheckedChange = { scope.launch { container.settingsRepo.updateHighlightVocab(it) } }
+                        )
+
+                        SlimDivider()
+
+                        SlimSwitchRow(
+                            title = "查词自动发音",
+                            checked = settings.autoPronounceOnTap,
+                            onCheckedChange = { scope.launch { container.settingsRepo.updateAutoPronounce(it) } }
+                        )
+
+                        SlimDivider()
+
+                        SlimNavRow(
+                            title = "默认译入语种",
+                            valueText = currentTargetLang.label,
+                            onClick = { showTargetLangSheet = true }
+                        )
+
+                        SlimDivider()
+
+                        SlimNavRow(
+                            title = "离线词典与多语包",
+                            valueText = if (installedPackCount > 0) "已装 $installedPackCount 个外语包" else "内置英汉",
+                            onClick = { showDictPacksSheet = true }
+                        )
+
+                        SlimDivider()
+
+                        SlimNavRow(
+                            title = "在线翻译与 AI 接口",
+                            valueText = if (settings.aiEnabled && settings.aiApiKey.isNotBlank()) {
+                                settings.aiModel.take(12)
+                            } else {
+                                settings.onlineEngine.label.substringBefore(" ")
+                            },
+                            onClick = { showOnlineAiSheet = true }
+                        )
+
+                        SlimDivider()
+
+                        SlimStepperRow(
+                            title = "每日复习目标",
+                            valueText = "${settings.dailyReviewGoal}词",
+                            onDecrement = {
+                                val next = (settings.dailyReviewGoal - 5).coerceAtLeast(5)
+                                scope.launch { container.settingsRepo.updateDailyReviewGoal(next) }
+                            },
+                            onIncrement = {
+                                val next = (settings.dailyReviewGoal + 5).coerceAtMost(100)
+                                scope.launch { container.settingsRepo.updateDailyReviewGoal(next) }
+                            }
                         )
                     }
+                }
+            }
+
+            // 4. Pronunciation & About
+            item {
+                SlimSettingsGroup(header = "语音与关于") {
+                    SlimNavRow(
+                        title = "单词发音偏好",
+                        valueText = "${if (settings.ttsAccent == "UK") "英音" else "美音"} · ${"%.2f".format(settings.ttsSpeed)}x",
+                        onClick = { showVoicePrefsSheet = true }
+                    )
+
+                    SlimDivider()
+
+                    SlimNavRow(
+                        title = "操作说明与关于奶读",
+                        valueText = "v1.3.7",
+                        onClick = { showGuideDialog = true }
+                    )
+                }
+            }
+        }
+    }
+
+    // ---- Secondary Sheets & Dialogs ----
+
+    if (showPageTurnPicker) {
+        ModalBottomSheet(
+            onDismissRequest = { showPageTurnPicker = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Text("翻页动画", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(6.dp))
+                PageTurnMode.entries.forEach { mode ->
+                    val active = settings.pageTurnMode == mode
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                scope.launch { container.settingsRepo.updatePageTurnMode(mode) }
+                                showPageTurnPicker = false
+                            }
+                            .padding(horizontal = 6.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = mode.label,
+                            fontSize = 13.5.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                        if (active) {
+                            Icon(
+                                Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showTargetLangSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showTargetLangSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("默认译入语种", style = MaterialTheme.typography.titleLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    AppLanguage.TARGET_LANGUAGES.forEach { lang ->
+                        FilterChip(
+                            selected = currentTargetLang == lang,
+                            onClick = {
+                                scope.launch {
+                                    container.settingsRepo.updateTargetLanguage(lang.code)
+                                    snackbarHostState.showSnackbar("默认译入语种已设为：${lang.label}")
+                                }
+                                showTargetLangSheet = false
+                            },
+                            label = { Text("${lang.label} (${lang.badge})", fontSize = 11.5.sp) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDictPacksSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showDictPacksSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("离线词典与多语包", style = MaterialTheme.typography.titleLarge)
+                    TextButton(
+                        onClick = { showLocalPackLangPicker = true },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("导入 .zdb", fontSize = 11.5.sp)
+                    }
+                }
+
+                Text(
+                    text = "已内置英语 ⇄ 中文核心词库（${if (dictWordCount > 0) "$dictWordCount" else "41,106"} 词条），其余语种按需下载：",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        AppLanguage.DOWNLOADABLE_PACKS.forEachIndexed { idx, lang ->
+                            val info = dictPacks[lang.code]
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${lang.label} · ${lang.nativeName}",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        val sub = when {
+                                            info?.isInstalled == true ->
+                                                "已安装 · ${info.wordCount} 词条 (${formatPackSize(info.sizeBytes)})"
+                                            info?.isDownloading == true ->
+                                                "下载中 ${(info.progress * 100).toInt()}%"
+                                            !info?.error.isNullOrBlank() -> info?.error.orEmpty()
+                                            else -> lang.packDesc
+                                        }
+                                        Text(
+                                            text = sub,
+                                            fontSize = 10.5.sp,
+                                            color = if (!info?.error.isNullOrBlank()) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                    when {
+                                        info?.isDownloading == true -> {
+                                            TextButton(
+                                                onClick = { container.dictPackManager.cancelDownload(lang.code) },
+                                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                                modifier = Modifier.height(26.dp)
+                                            ) { Text("取消", fontSize = 11.sp) }
+                                        }
+                                        info?.isInstalled == true -> {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    Icons.Rounded.CheckCircle,
+                                                    contentDescription = "已安装",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                IconButton(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            container.dictPackManager.deletePack(lang)
+                                                            snackbarHostState.showSnackbar("已卸载${lang.label}词包")
+                                                        }
+                                                    },
+                                                    modifier = Modifier.size(26.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.DeleteOutline,
+                                                        contentDescription = "卸载",
+                                                        modifier = Modifier.size(14.dp),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            Surface(
+                                                onClick = { container.dictPackManager.downloadPack(lang) },
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.surface,
+                                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline)
+                                            ) {
+                                                Text(
+                                                    text = "下载",
+                                                    fontSize = 11.sp,
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.5.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (info?.isDownloading == true) {
+                                    Spacer(Modifier.height(4.dp))
+                                    LinearProgressIndicator(
+                                        progress = { info.progress.coerceIn(0.02f, 1f) },
+                                        modifier = Modifier.fillMaxWidth().height(2.dp)
+                                    )
+                                }
+                            }
+                            if (idx < AppLanguage.DOWNLOADABLE_PACKS.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    modifier = Modifier.padding(start = 12.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showOnlineAiSheet) {
+        var aiEnabled by remember(settings.aiEnabled) { mutableStateOf(settings.aiEnabled) }
+        var aiBaseUrl by remember(settings.aiBaseUrl) { mutableStateOf(settings.aiBaseUrl) }
+        var aiApiKey by remember(settings.aiApiKey) { mutableStateOf(settings.aiApiKey) }
+        var aiModel by remember(settings.aiModel) { mutableStateOf(settings.aiModel) }
+        var showApiKey by remember { mutableStateOf(false) }
+        var isTestingAi by remember { mutableStateOf(false) }
+        var aiTestResult by remember { mutableStateOf<String?>(null) }
+
+        ModalBottomSheet(
+            onDismissRequest = { showOnlineAiSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 540.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("在线翻译与 AI 接口", style = MaterialTheme.typography.titleLarge)
+
+                OnlineEngine.entries.forEach { engine ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { scope.launch { container.settingsRepo.updateOnlineEngine(engine) } }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = settings.onlineEngine == engine,
+                            onClick = { scope.launch { container.settingsRepo.updateOnlineEngine(engine) } },
+                            modifier = Modifier.scale(0.82f)
+                        )
+                        Column {
+                            Text(engine.label, fontSize = 12.5.sp)
+                            Text(engine.desc, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+
+                HorizontalDivider(thickness = 0.5.dp)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("自定义 AI 语境精讲（选配）", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Switch(
+                        checked = aiEnabled,
+                        onCheckedChange = { checked ->
+                            aiEnabled = checked
+                            scope.launch { container.settingsRepo.updateAiConfig(checked, aiBaseUrl, aiApiKey, aiModel) }
+                        },
+                        modifier = Modifier.scale(0.76f)
+                    )
+                }
+
+                AnimatedVisibility(visible = aiEnabled) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = aiBaseUrl.contains("deepseek", true),
+                                onClick = { aiBaseUrl = "https://api.deepseek.com/v1"; aiModel = "deepseek-chat" },
+                                label = { Text("DeepSeek", fontSize = 11.sp) }
+                            )
+                            FilterChip(
+                                selected = aiBaseUrl.contains("dashscope", true),
+                                onClick = { aiBaseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1"; aiModel = "qwen-turbo" },
+                                label = { Text("通义千问", fontSize = 11.sp) }
+                            )
+                            FilterChip(
+                                selected = aiBaseUrl.contains("openai.com", true),
+                                onClick = { aiBaseUrl = "https://api.openai.com/v1"; aiModel = "gpt-4o-mini" },
+                                label = { Text("OpenAI", fontSize = 11.sp) }
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = aiBaseUrl,
+                            onValueChange = { aiBaseUrl = it },
+                            label = { Text("Base URL", fontSize = 11.5.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(9.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = aiApiKey,
+                            onValueChange = { aiApiKey = it },
+                            label = { Text("API Key", fontSize = 11.5.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(9.dp),
+                            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showApiKey = !showApiKey }, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = aiModel,
+                            onValueChange = { aiModel = it },
+                            label = { Text("Model", fontSize = 11.5.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(9.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        container.settingsRepo.updateAiConfig(aiEnabled, aiBaseUrl, aiApiKey, aiModel)
+                                        snackbarHostState.showSnackbar("AI 接口配置已保存")
+                                        showOnlineAiSheet = false
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f).height(36.dp)
+                            ) { Text("保存", fontSize = 12.sp) }
+
+                            OutlinedButton(
+                                enabled = !isTestingAi && aiApiKey.isNotBlank(),
+                                onClick = {
+                                    scope.launch {
+                                        isTestingAi = true
+                                        aiTestResult = null
+                                        container.settingsRepo.updateAiConfig(aiEnabled, aiBaseUrl, aiApiKey, aiModel)
+                                        val temp = settings.copy(aiEnabled = true, aiBaseUrl = aiBaseUrl, aiApiKey = aiApiKey, aiModel = aiModel)
+                                        val res = container.translationService.requestAiExplanation(
+                                            "serendipity",
+                                            "Finding that rare bookshop was pure serendipity.",
+                                            temp
+                                        )
+                                        isTestingAi = false
+                                        aiTestResult = res.fold(
+                                            onSuccess = { "连接成功：\n$it" },
+                                            onFailure = { "连接失败：${it.message}" }
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f).height(36.dp)
+                            ) {
+                                if (isTestingAi) {
+                                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp)
+                                } else {
+                                    Text("测试连接", fontSize = 12.sp)
+                                }
+                            }
+                        }
+
+                        if (!aiTestResult.isNullOrBlank()) {
+                            Text(
+                                text = aiTestResult!!,
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .padding(9.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showVoicePrefsSheet) {
+        var speedDraft by remember(settings.ttsSpeed) { mutableFloatStateOf(settings.ttsSpeed) }
+        ModalBottomSheet(
+            onDismissRequest = { showVoicePrefsSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("单词发音偏好", style = MaterialTheme.typography.titleLarge)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("优先缓存真人原声", fontSize = 13.sp)
+                        Text("断网时自动回退系统离线 TTS", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = settings.preferHumanVoice,
+                        onCheckedChange = { scope.launch { container.settingsRepo.updatePreferHumanVoice(it) } },
+                        modifier = Modifier.scale(0.76f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = settings.ttsAccent == "US",
+                        onClick = { scope.launch { container.settingsRepo.updateTtsSettings("US", settings.ttsSpeed) } },
+                        label = { Text("美音 (US)", fontSize = 11.5.sp) }
+                    )
+                    FilterChip(
+                        selected = settings.ttsAccent == "UK",
+                        onClick = { scope.launch { container.settingsRepo.updateTtsSettings("UK", settings.ttsSpeed) } },
+                        label = { Text("英音 (UK)", fontSize = 11.5.sp) }
+                    )
+                    Spacer(Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = {
+                            container.ttsManager.speak(
+                                text = "serendipity",
+                                accent = settings.ttsAccent,
+                                speed = settings.ttsSpeed,
+                                preferHumanVoice = settings.preferHumanVoice
+                            )
+                        },
+                        shape = RoundedCornerShape(7.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) { Text("试听", fontSize = 11.5.sp) }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("朗读语速", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(8.dp))
+                    Slider(
+                        value = speedDraft,
+                        onValueChange = { speedDraft = it },
+                        onValueChangeFinished = {
+                            scope.launch { container.settingsRepo.updateTtsSettings(settings.ttsAccent, speedDraft) }
+                        },
+                        valueRange = 0.75f..1.35f,
+                        modifier = Modifier.weight(1f).height(22.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("${"%.2f".format(speedDraft)}x", fontSize = 11.5.sp, modifier = Modifier.width(38.dp))
                 }
             }
         }
@@ -742,38 +865,209 @@ fun SettingsScreen(
     if (showLocalPackLangPicker) {
         AlertDialog(
             onDismissRequest = { showLocalPackLangPicker = false },
-            title = { Text("选择要导入词包的语种") },
+            title = { Text("选择词包语种", style = MaterialTheme.typography.titleLarge) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "选择对应语种后，从手机存储中选取 .zdb (GZIP SQLite) 或 .db (SQLite) 词典文件：",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        AppLanguage.DOWNLOADABLE_PACKS.forEach { lang ->
-                            FilterChip(
-                                selected = packLangToImport == lang,
-                                onClick = {
-                                    packLangToImport = lang
-                                    showLocalPackLangPicker = false
-                                    importPackLauncher.launch(arrayOf("*/*"))
-                                },
-                                label = { Text("${lang.label} (${lang.badge})") }
-                            )
-                        }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AppLanguage.DOWNLOADABLE_PACKS.forEach { lang ->
+                        FilterChip(
+                            selected = packLangToImport == lang,
+                            onClick = {
+                                packLangToImport = lang
+                                showLocalPackLangPicker = false
+                                importPackLauncher.launch(arrayOf("*/*"))
+                            },
+                            label = { Text("${lang.label} (${lang.badge})", fontSize = 11.5.sp) }
+                        )
                     }
                 }
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { showLocalPackLangPicker = false }) {
-                    Text("取消")
+                TextButton(onClick = { showLocalPackLangPicker = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { showGuideDialog = false },
+            title = { Text("奶读 NaiDu · v1.3.7", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    text = "• 三列书架与子书架：支持自定义创建子书架分组，长按书籍或右上角批量勾选即可移入分组，支持 8 种排序。\n" +
+                        "• 双形态切换：书架顶栏「学习/纯读」或设置首项可一键隐藏/恢复单词本模块。\n" +
+                        "• 小说翻页与听书：单击左右翻页、中间呼出菜单，内置番茄式逐句高亮 AI 听书。\n" +
+                        "• 音色工坊：支持麦克风 6~15 秒声音克隆、导入本地 .onnx 模型及远端克隆接口。",
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 19.sp)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showGuideDialog = false }) { Text("关闭") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SlimSettingsGroup(
+    header: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = header,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, bottom = 5.dp)
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(11.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(content = content)
+        }
+    }
+}
+
+@Composable
+private fun SlimDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 13.dp),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant
+    )
+}
+
+@Composable
+private fun SlimNavRow(
+    title: String,
+    valueText: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 10.5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = valueText,
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(2.dp))
+        Icon(
+            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.size(15.dp)
+        )
+    }
+}
+
+@Composable
+private fun SlimStepperRow(
+    title: String,
+    valueText: String,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 13.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Surface(
+                onClick = onDecrement,
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.size(width = 25.dp, height = 23.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text("−", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
+            Text(
+                text = valueText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(38.dp),
+                maxLines = 1
+            )
+            Surface(
+                onClick = onIncrement,
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.size(width = 25.dp, height = 23.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text("+", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlimSwitchRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 13.dp, vertical = if (subtitle == null) 5.dp else 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.scale(0.74f)
         )
     }
 }
@@ -784,49 +1078,5 @@ private fun formatPackSize(bytes: Long): String {
         "${bytes / 1024L} KB"
     } else {
         "%.1f MB".format(bytes / (1024.0 * 1024.0))
-    }
-}
-
-@Composable
-private fun SectionCard(
-    title: String,
-    content: @Composable () -> Unit
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.height(10.dp))
-            content()
-        }
-    }
-}
-
-@Composable
-private fun SettingSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

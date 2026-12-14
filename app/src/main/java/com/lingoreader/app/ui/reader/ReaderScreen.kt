@@ -102,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.google.gson.Gson
+import com.google.gson.JsonParser
 import com.lingoreader.app.AppContainer
 import com.lingoreader.app.data.model.AppLanguage
 import com.lingoreader.app.data.model.AppSettings
@@ -134,6 +135,7 @@ fun ReaderScreen(
     val dictPacks by container.dictPackManager.packs.collectAsState()
     val audiobookState by container.audiobookPlayer.state.collectAsState()
     val voices by container.voiceStudio.voices.collectAsState()
+    val installedModels by container.voiceStudio.installedModels.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var book by remember { mutableStateOf<Book?>(null) }
@@ -153,6 +155,13 @@ fun ReaderScreen(
     var showStyleSheet by remember { mutableStateOf(false) }
     var showAutoTurnSheet by remember { mutableStateOf(false) }
     var showLangSheet by remember { mutableStateOf(false) }
+    var isMiniBarCollapsed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(audiobookState.isActive) {
+        if (!audiobookState.isActive) {
+            isMiniBarCollapsed = false
+        }
+    }
 
     // Auto page-turn state
     var isAutoTurning by remember { mutableStateOf(false) }
@@ -205,6 +214,10 @@ fun ReaderScreen(
             loadError = e.message ?: "打开书籍失败"
         } finally {
             isLoadingBook = false
+        }
+        if (loadError == null && parsedBook != null) {
+            delay(150L)
+            container.audiobookPlayer.warmUpEngineInBackground()
         }
     }
 
@@ -296,6 +309,7 @@ fun ReaderScreen(
                 container.bookRepo.updateProgress(bookId, currentChapterIndex, currentScrollRatio, total)
             }
             container.ttsManager.stop()
+            container.audiobookPlayer.cancelIdlePreload()
             container.audiobookPlayer.exitAudiobook()
             container.audiobookPlayer.onRequestNextChapter = null
         }
@@ -443,6 +457,9 @@ fun ReaderScreen(
         }
     }
 
+    val effectiveTapTranslate = settings.vocabModuleEnabled && settings.tapToTranslate
+    val effectiveHighlightVocab = settings.vocabModuleEnabled && settings.highlightVocab
+
     // Live-apply reader style & page-turn mode changes to WebView without reloading page
     LaunchedEffect(
         settings.readerTheme,
@@ -450,7 +467,7 @@ fun ReaderScreen(
         settings.lineHeight,
         settings.fontFamily,
         settings.horizontalMarginDp,
-        settings.tapToTranslate,
+        effectiveTapTranslate,
         settings.pageTurnMode,
         webViewRef
     ) {
@@ -460,7 +477,7 @@ fun ReaderScreen(
             "${gson.toJson(t.bgHex)}, ${gson.toJson(t.textHex)}, ${gson.toJson(t.secondaryHex)}, " +
             "${gson.toJson(t.accentHex)}, ${gson.toJson(t.quoteBgHex)}, " +
             "${settings.fontSizeSp}, ${settings.lineHeight}, ${gson.toJson(settings.fontFamily.cssFamily)}, " +
-            "${settings.horizontalMarginDp}, ${settings.tapToTranslate}, ${gson.toJson(settings.pageTurnMode.id)});"
+            "${settings.horizontalMarginDp}, $effectiveTapTranslate, ${gson.toJson(settings.pageTurnMode.id)});"
         wv.evaluateJavascript(js, null)
     }
 
@@ -471,7 +488,7 @@ fun ReaderScreen(
         val duePhrasesJson = gson.toJson(gradedHighlightSets.duePhrases.take(500))
         val learnPhrasesJson = gson.toJson(gradedHighlightSets.learningPhrases.take(500))
         wv.evaluateJavascript(
-            "window.applyVocabHighlights && window.applyVocabHighlights($dueJson, $learnJson, ${settings.highlightVocab}, $duePhrasesJson, $learnPhrasesJson);",
+            "window.applyVocabHighlights && window.applyVocabHighlights($dueJson, $learnJson, $effectiveHighlightVocab, $duePhrasesJson, $learnPhrasesJson);",
             null
         )
     }
@@ -486,7 +503,7 @@ fun ReaderScreen(
     }
 
     // Live-apply graded vocabulary highlight changes to WebView immediately (including right when saving from popup!)
-    LaunchedEffect(gradedHighlightSets, settings.highlightVocab, loadedChapterKey, webViewRef) {
+    LaunchedEffect(gradedHighlightSets, effectiveHighlightVocab, loadedChapterKey, webViewRef) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (loadedChapterKey.isEmpty()) return@LaunchedEffect
         pushHighlightsToWebView(wv)
@@ -538,7 +555,8 @@ fun ReaderScreen(
     fun launchAudiobookForChapter(
         chIdx: Int,
         startFromCurrentPage: Boolean,
-        expandPanel: Boolean
+        expandPanel: Boolean,
+        anchorSnippetOverride: String? = null
     ) {
         val chapters = parsedBook?.chapters ?: return
         val ch = chapters.getOrNull(chIdx) ?: return
@@ -547,15 +565,54 @@ fun ReaderScreen(
         showQuickThemeBar = false
         popupState = null
 
+        val sentences = NovelAudiobookPlayer.extractChapterSentences(ch.htmlContent)
+        if (!anchorSnippetOverride.isNullOrBlank()) {
+            val matchedIdx = NovelAudiobookPlayer.findSentenceIndexForPageAnchor(
+                sentences = sentences,
+                snippet = anchorSnippetOverride,
+                charOffset = -1,
+                totalChars = 0,
+                fallbackRatio = currentScrollRatio
+            )
+            container.audiobookPlayer.startOrLoadChapter(
+                bookId = bookId,
+                bookTitle = book?.title.orEmpty(),
+                bookLanguage = effectiveBookLang.code,
+                chapterIndex = ch.index,
+                chapterTitle = ch.title,
+                chapterHtml = ch.htmlContent,
+                startSentenceIndex = matchedIdx,
+                autoPlay = true,
+                expandPanel = expandPanel,
+                nextChapterHtml = chapters.getOrNull(chIdx + 1)?.htmlContent
+            )
+            return
+        }
+
         val wv = webViewRef
-        if (startFromCurrentPage && wv != null && currentPageIndex > 0) {
-            wv.evaluateJavascript("window.getFirstVisibleTextSnippet ? window.getFirstVisibleTextSnippet() : ''") { rawJson ->
-                val snippet = runCatching { gson.fromJson(rawJson, String::class.java) }.getOrNull().orEmpty().trim()
-                val sentences = NovelAudiobookPlayer.extractChapterSentences(ch.htmlContent)
-                val matchedIdx = if (snippet.length >= 3) {
-                    val probe = snippet.take(14)
-                    sentences.indexOfFirst { it.contains(probe) }.takeIf { it >= 0 } ?: 0
-                } else 0
+        if (startFromCurrentPage && wv != null && (currentPageIndex > 0 || currentScrollRatio > 0.01f)) {
+            val capturedPage = currentPageIndex + 1
+            val capturedRatio = currentScrollRatio
+            wv.evaluateJavascript("window.getCurrentPageStartAnchor ? window.getCurrentPageStartAnchor() : ''") { rawJson ->
+                val anchorJsonStr = runCatching { gson.fromJson(rawJson, String::class.java) }.getOrNull().orEmpty()
+                var charOffset = -1
+                var totalChars = 0
+                var snippet = ""
+                if (anchorJsonStr.isNotBlank()) {
+                    runCatching {
+                        val obj = JsonParser.parseString(anchorJsonStr).asJsonObject
+                        charOffset = obj.get("charOffset")?.asInt ?: -1
+                        totalChars = obj.get("totalChars")?.asInt ?: 0
+                        snippet = obj.get("snippet")?.asString.orEmpty()
+                    }
+                }
+                val matchedIdx = NovelAudiobookPlayer.findSentenceIndexForPageAnchor(
+                    sentences = sentences,
+                    snippet = snippet,
+                    charOffset = charOffset,
+                    totalChars = totalChars,
+                    fallbackRatio = capturedRatio
+                )
                 container.audiobookPlayer.startOrLoadChapter(
                     bookId = bookId,
                     bookTitle = book?.title.orEmpty(),
@@ -565,8 +622,12 @@ fun ReaderScreen(
                     chapterHtml = ch.htmlContent,
                     startSentenceIndex = matchedIdx,
                     autoPlay = true,
-                    expandPanel = expandPanel
+                    expandPanel = expandPanel,
+                    nextChapterHtml = chapters.getOrNull(chIdx + 1)?.htmlContent
                 )
+                scope.launch {
+                    snackbarHostState.showSnackbar("已从当前第 ${capturedPage} 页开始听书")
+                }
             }
         } else {
             container.audiobookPlayer.startOrLoadChapter(
@@ -578,7 +639,8 @@ fun ReaderScreen(
                 chapterHtml = ch.htmlContent,
                 startSentenceIndex = 0,
                 autoPlay = true,
-                expandPanel = expandPanel
+                expandPanel = expandPanel,
+                nextChapterHtml = chapters.getOrNull(chIdx + 1)?.htmlContent
             )
         }
     }
@@ -620,6 +682,30 @@ fun ReaderScreen(
         onDispose {}
     }
 
+    // Reserve bottom reading viewport inset whenever docked mini audiobook bar is shown so text is never overlapped
+    val dockMiniVisible = audiobookState.isActive &&
+        !audiobookState.isPanelExpanded &&
+        !isMiniBarCollapsed &&
+        !showChrome &&
+        popupState == null &&
+        activeSelection == null
+
+    LaunchedEffect(
+        audiobookState.isActive,
+        audiobookState.isPanelExpanded,
+        isMiniBarCollapsed,
+        loadedChapterKey,
+        webViewRef
+    ) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (loadedChapterKey.isEmpty()) return@LaunchedEffect
+        val insetPx = if (audiobookState.isActive && !audiobookState.isPanelExpanded && !isMiniBarCollapsed) 28 else 0
+        wv.evaluateJavascript(
+            "window.setAudiobookBottomInset && window.setAudiobookBottomInset($insetPx);",
+            null
+        )
+    }
+
     // Live-sync spoken sentence highlight & automatic horizontal page turn into WebView
     LaunchedEffect(
         audiobookState.isActive,
@@ -639,6 +725,34 @@ fun ReaderScreen(
         } else {
             wv.evaluateJavascript("window.clearTtsHighlight && window.clearTtsHighlight();", null)
         }
+    }
+
+    // Speculative background idle page preload while user reads BEFORE tapping Play
+    LaunchedEffect(
+        loadedChapterKey,
+        currentPageIndex,
+        audiobookState.isActive,
+        settings.activeVoiceId,
+        settings.activeOnnxModelId
+    ) {
+        if (audiobookState.isActive || loadedChapterKey.isEmpty()) return@LaunchedEffect
+        val chapters = parsedBook?.chapters ?: return@LaunchedEffect
+        val ch = chapters.getOrNull(currentChapterIndex) ?: return@LaunchedEffect
+        val nextCh = chapters.getOrNull(currentChapterIndex + 1)
+        val sents = NovelAudiobookPlayer.extractChapterSentences(ch.htmlContent)
+        val approxIdx = NovelAudiobookPlayer.findSentenceIndexForPageAnchor(
+            sentences = sents,
+            snippet = "",
+            charOffset = -1,
+            totalChars = 0,
+            fallbackRatio = currentScrollRatio
+        )
+        container.audiobookPlayer.scheduleIdlePagePreload(
+            bookLanguage = effectiveBookLang.code,
+            chapterHtml = ch.htmlContent,
+            nextChapterHtml = nextCh?.htmlContent,
+            startSentenceIndex = approxIdx
+        )
     }
 
     Box(
@@ -713,6 +827,11 @@ fun ReaderScreen(
                                     super.onPageFinished(view, url)
                                     if (view != null) {
                                         pushHighlightsToWebView(view)
+                                        val insetPx = if (audiobookState.isActive && !audiobookState.isPanelExpanded && !isMiniBarCollapsed) 28 else 0
+                                        view.evaluateJavascript(
+                                            "window.setAudiobookBottomInset && window.setAudiobookBottomInset($insetPx);",
+                                            null
+                                        )
                                         if (audiobookState.isActive && audiobookState.currentSentenceText.isNotBlank()) {
                                             val sJson = gson.toJson(audiobookState.currentSentenceText)
                                             view.evaluateJavascript(
@@ -809,7 +928,10 @@ fun ReaderScreen(
                             loadedChapterKey = chapterKey
                             val html = ReaderHtmlBuilder.buildDocument(
                                 chapterBodyHtml = chapter.htmlContent,
-                                settings = settings,
+                                settings = settings.copy(
+                                    tapToTranslate = effectiveTapTranslate,
+                                    highlightVocab = effectiveHighlightVocab
+                                ),
                                 dueWords = gradedHighlightSets.dueWords,
                                 learningWords = gradedHighlightSets.learningWords,
                                 initialPageRatio = pendingRestoreScroll,
@@ -836,7 +958,7 @@ fun ReaderScreen(
                         .toInt()
                         .coerceIn(0, 100)
                 }
-                if (!showChrome && popupState == null && activeSelection == null) {
+                if (!showChrome && !dockMiniVisible && popupState == null && activeSelection == null) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -919,9 +1041,9 @@ fun ReaderScreen(
                     modifier = Modifier.align(Alignment.TopCenter)
                 ) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-                        tonalElevation = 4.dp,
-                        shadowElevation = 4.dp
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+                        tonalElevation = 0.dp,
+                        shadowElevation = 2.dp
                     ) {
                         Row(
                             modifier = Modifier
@@ -948,32 +1070,35 @@ fun ReaderScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            // Quick Multilingual Pair Switcher Pill (Source -> Target)
-                            Surface(
-                                onClick = { showLangSheet = true },
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                                modifier = Modifier.padding(end = 2.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                            if (settings.vocabModuleEnabled) {
+                                // Quick Multilingual Pair Switcher Pill (Source -> Target)
+                                Surface(
+                                    onClick = { showLangSheet = true },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.padding(end = 2.dp)
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Language,
-                                        contentDescription = "语种互译设置",
-                                        modifier = Modifier.size(14.dp),
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = "${effectiveBookLang.badge}→${targetLang.badge}",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Language,
+                                            contentDescription = "语种互译设置",
+                                            modifier = Modifier.size(14.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = "${effectiveBookLang.badge}→${targetLang.badge}",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
                                 }
                             }
                             // Quick Fanqie-style In-Reader Audiobook ("听书") button in Top Bar
@@ -995,33 +1120,35 @@ fun ReaderScreen(
                                     imageVector = Icons.Rounded.Headphones,
                                     contentDescription = "AI 听书",
                                     tint = if (audiobookState.isActive) {
-                                        MaterialTheme.colorScheme.secondary
-                                    } else {
                                         MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
                                     }
                                 )
                             }
-                            // Quick toggle double-tap word lookup
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        val next = !settings.tapToTranslate
-                                        container.settingsRepo.updateTapToTranslate(next)
-                                        snackbarHostState.showSnackbar(
-                                            if (next) "已开启双击单词查词" else "已关闭双击查词（仍可长按划词）"
-                                        )
+                            if (settings.vocabModuleEnabled) {
+                                // Quick toggle double-tap word lookup
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val next = !settings.tapToTranslate
+                                            container.settingsRepo.updateTapToTranslate(next)
+                                            snackbarHostState.showSnackbar(
+                                                if (next) "已开启双击单词查词" else "已关闭双击查词（仍可长按划词）"
+                                            )
+                                        }
                                     }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.TouchApp,
+                                        contentDescription = "双击查词开关",
+                                        tint = if (settings.tapToTranslate) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                        }
+                                    )
                                 }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.TouchApp,
-                                    contentDescription = "双击查词开关",
-                                    tint = if (settings.tapToTranslate) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                    }
-                                )
                             }
                         }
                     }
@@ -1035,9 +1162,10 @@ fun ReaderScreen(
                     modifier = Modifier.align(Alignment.BottomCenter)
                 ) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-                        tonalElevation = 6.dp,
-                        shadowElevation = 10.dp
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.99f),
+                        tonalElevation = 0.dp,
+                        shadowElevation = 8.dp,
+                        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Column(
                             modifier = Modifier
@@ -1112,11 +1240,38 @@ fun ReaderScreen(
                                     Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = null)
                                     Text("上一章", fontSize = 13.sp)
                                 }
-                                Text(
-                                    text = "第 ${currentChapterIndex + 1}/${chapters.size} 章 · 第 ${currentPageIndex + 1}/${totalPagesInChapter} 页",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "第 ${currentChapterIndex + 1}/${chapters.size} 章 · 第 ${currentPageIndex + 1}/${totalPagesInChapter} 页",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (currentPageIndex > 0 || audiobookState.isActive) {
+                                        Surface(
+                                            onClick = {
+                                                launchAudiobookForChapter(
+                                                    chIdx = currentChapterIndex,
+                                                    startFromCurrentPage = true,
+                                                    expandPanel = false
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(7.dp),
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                                            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                                        ) {
+                                            Text(
+                                                text = "从当前页听",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 TextButton(
                                     onClick = { switchChapter(currentChapterIndex + 1, openAtLastPage = false) },
                                     enabled = currentChapterIndex < chapters.size - 1,
@@ -1242,6 +1397,25 @@ fun ReaderScreen(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
+                                if (settings.vocabModuleEnabled) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(1.dp)
+                                            .height(20.dp)
+                                            .background(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f))
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            webViewRef?.evaluateJavascript("window.clearSelection()", null)
+                                            triggerSelectionTranslate(selPair.first, selPair.second, autoSave = true)
+                                        },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimary)
+                                    ) {
+                                        Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("记生词", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                                 Box(
                                     modifier = Modifier
                                         .width(1.dp)
@@ -1250,30 +1424,33 @@ fun ReaderScreen(
                                 )
                                 TextButton(
                                     onClick = {
+                                        val anchor = selPair.first.ifBlank { selPair.second }
+                                        activeSelection = null
                                         webViewRef?.evaluateJavascript("window.clearSelection()", null)
-                                        triggerSelectionTranslate(selPair.first, selPair.second, autoSave = true)
+                                        launchAudiobookForChapter(
+                                            chIdx = currentChapterIndex,
+                                            startFromCurrentPage = false,
+                                            expandPanel = false,
+                                            anchorSnippetOverride = anchor
+                                        )
                                     },
                                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimary)
                                 ) {
-                                    Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(17.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("记生词", fontWeight = FontWeight.SemiBold)
+                                    Text("从此处听", fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
                     }
                 }
 
-                // Fanqie-Style Floating Mini Audiobook Bar (read-along mode!)
+                // Slim Docked Mini Audiobook Bar (0 overlap with WebView page content!)
                 val currentActiveVoice = remember(voices, settings.activeVoiceId) {
                     voices.firstOrNull { it.id == settings.activeVoiceId } ?: voices.first()
                 }
                 AnimatedVisibility(
-                    visible = audiobookState.isActive &&
-                        !audiobookState.isPanelExpanded &&
-                        !showChrome &&
-                        popupState == null &&
-                        activeSelection == null,
+                    visible = dockMiniVisible,
                     enter = fadeIn() + slideInVertically { it },
                     exit = fadeOut() + slideOutVertically { it },
                     modifier = Modifier.align(Alignment.BottomCenter)
@@ -1282,9 +1459,36 @@ fun ReaderScreen(
                         state = audiobookState,
                         activeVoice = currentActiveVoice,
                         onExpand = { container.audiobookPlayer.setPanelExpanded(true) },
+                        onCollapseToBubble = { isMiniBarCollapsed = true },
                         onTogglePlay = { container.audiobookPlayer.togglePlayPause() },
                         onNextSentence = { container.audiobookPlayer.skipNextSentence() },
+                        onStartFromCurrentPage = {
+                            launchAudiobookForChapter(
+                                chIdx = currentChapterIndex,
+                                startFromCurrentPage = true,
+                                expandPanel = false
+                            )
+                        },
                         onExit = { container.audiobookPlayer.exitAudiobook() }
+                    )
+                }
+
+                // Compact Corner Bubble when user collapses mini bar for full-screen reading
+                AnimatedVisibility(
+                    visible = audiobookState.isActive &&
+                        !audiobookState.isPanelExpanded &&
+                        isMiniBarCollapsed &&
+                        !showChrome &&
+                        popupState == null &&
+                        activeSelection == null,
+                    enter = fadeIn() + slideInVertically { it },
+                    exit = fadeOut() + slideOutVertically { it },
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                ) {
+                    FanqieCollapsedAudiobookBubble(
+                        state = audiobookState,
+                        onRestoreBar = { isMiniBarCollapsed = false },
+                        onTogglePlay = { container.audiobookPlayer.togglePlayPause() }
                     )
                 }
 
@@ -1301,9 +1505,25 @@ fun ReaderScreen(
                         state = audiobookState,
                         voices = voices,
                         activeVoiceId = settings.activeVoiceId,
+                        activeOnnxModelId = settings.activeOnnxModelId,
+                        installedModels = installedModels,
                         hasPrevChapter = currentChapterIndex > 0,
                         hasNextChapter = currentChapterIndex < chapters.size - 1,
                         onCollapseToReadAlong = { container.audiobookPlayer.setPanelExpanded(false) },
+                        onStartFromCurrentPage = {
+                            launchAudiobookForChapter(
+                                chIdx = currentChapterIndex,
+                                startFromCurrentPage = true,
+                                expandPanel = true
+                            )
+                        },
+                        onRestartFromChapterStart = {
+                            launchAudiobookForChapter(
+                                chIdx = currentChapterIndex,
+                                startFromCurrentPage = false,
+                                expandPanel = true
+                            )
+                        },
                         onExit = { container.audiobookPlayer.exitAudiobook() },
                         onTogglePlay = { container.audiobookPlayer.togglePlayPause() },
                         onPrevSentence = { container.audiobookPlayer.skipPrevSentence() },
@@ -1315,6 +1535,12 @@ fun ReaderScreen(
                         onSelectVoice = { v ->
                             scope.launch {
                                 container.settingsRepo.updateActiveVoiceId(v.id)
+                                container.audiobookPlayer.onVoiceOrModelChanged()
+                            }
+                        },
+                        onSelectEngineModel = { modelId ->
+                            scope.launch {
+                                container.settingsRepo.updateActiveOnnxModelId(modelId)
                                 container.audiobookPlayer.onVoiceOrModelChanged()
                             }
                         },
@@ -1454,23 +1680,30 @@ fun ReaderScreen(
                                 .padding(horizontal = 20.dp)
                                 .padding(bottom = 24.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FilterChip(
-                                    selected = drawerTab == 0,
-                                    onClick = { drawerTab = 0 },
-                                    label = { Text("章节目录 (${chapters.size})") }
-                                )
-                                FilterChip(
-                                    selected = drawerTab == 1,
-                                    onClick = { drawerTab = 1 },
-                                    label = { Text("本书生词 (${bookVocabWords.size})") }
+                            if (settings.vocabModuleEnabled) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = drawerTab == 0,
+                                        onClick = { drawerTab = 0 },
+                                        label = { Text("章节目录 (${chapters.size})") }
+                                    )
+                                    FilterChip(
+                                        selected = drawerTab == 1,
+                                        onClick = { drawerTab = 1 },
+                                        label = { Text("本书生词 (${bookVocabWords.size})") }
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "章节目录 (${chapters.size})",
+                                    style = MaterialTheme.typography.titleMedium
                                 )
                             }
                             Spacer(Modifier.height(10.dp))
-                            if (drawerTab == 0) {
+                            if (drawerTab == 0 || !settings.vocabModuleEnabled) {
                                 LazyColumn(
                                     modifier = Modifier.heightIn(max = 420.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1754,6 +1987,7 @@ fun ReaderScreen(
                                 showStyleSheet = false
                                 showAutoTurnSheet = true
                             },
+                            onVocabModuleChange = { scope.launch { container.settingsRepo.updateVocabModuleEnabled(it) } },
                             onTapTranslateChange = { scope.launch { container.settingsRepo.updateTapToTranslate(it) } },
                             onHighlightVocabChange = { scope.launch { container.settingsRepo.updateHighlightVocab(it) } },
                             onAutoPronounceChange = { scope.launch { container.settingsRepo.updateAutoPronounce(it) } }
@@ -1944,6 +2178,7 @@ private fun ReaderStyleSheetContent(
     onPageTurnModeChange: (PageTurnMode) -> Unit,
     onVolumeKeyPagingChange: (Boolean) -> Unit,
     onAutoTurnClick: () -> Unit,
+    onVocabModuleChange: (Boolean) -> Unit,
     onTapTranslateChange: (Boolean) -> Unit,
     onHighlightVocabChange: (Boolean) -> Unit,
     onAutoPronounceChange: (Boolean) -> Unit
@@ -2093,9 +2328,17 @@ private fun ReaderStyleSheetContent(
 
         HorizontalDivider()
 
-        ToggleRow("双击单词弹出翻译小窗", "双击任意英文单词查词，单击屏幕两侧翻页不误触", settings.tapToTranslate, onTapTranslateChange)
-        ToggleRow("生词本单词自动标亮", "正文已收录单词下方显示琥珀色虚线", settings.highlightVocab, onHighlightVocabChange)
-        ToggleRow("查词时自动真人发音", "双击查词后自动播报真人发音", settings.autoPronounceOnTap, onAutoPronounceChange)
+        ToggleRow(
+            title = "启用单词本与语言学习模块",
+            subtitle = "关闭后隐藏单词本、生词划线与双击查词，作为纯净通用阅读器使用",
+            checked = settings.vocabModuleEnabled,
+            onCheckedChange = onVocabModuleChange
+        )
+        if (settings.vocabModuleEnabled) {
+            ToggleRow("双击单词弹出翻译小窗", "双击任意单词查词，单击屏幕两侧翻页不误触", settings.tapToTranslate, onTapTranslateChange)
+            ToggleRow("生词本单词自动标亮", "正文已收录单词下方显示柔和下划线", settings.highlightVocab, onHighlightVocabChange)
+            ToggleRow("查词时自动原声发音", "双击查词后自动播报原声读音", settings.autoPronounceOnTap, onAutoPronounceChange)
+        }
     }
 }
 

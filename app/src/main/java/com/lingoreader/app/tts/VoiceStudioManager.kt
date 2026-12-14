@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
@@ -46,6 +48,8 @@ data class VoiceProfile(
     val pitchHz: Float = 168f,
     val pitchMultiplier: Float = 1.0f,
     val kokoroSpeakerId: Int = 0,
+    val kokoroV10Sid: Int = -1,
+    val kokoroV11Sid: Int = -1,
     val durationSec: Float = 0f,
     val createdAt: Long = System.currentTimeMillis()
 )
@@ -58,7 +62,8 @@ data class CatalogOnnxModel(
     val sizeLabel: String,
     val archiveFileName: String,
     val supportsZeroShotCloning: Boolean,
-    val badge: String
+    val badge: String,
+    val companionVocoderFileName: String = ""
 )
 
 @Immutable
@@ -69,7 +74,8 @@ data class InstalledOnnxModel(
     val supportsZeroShotCloning: Boolean,
     val dirPath: String,
     val sizeBytes: Long,
-    val isCustomImported: Boolean = false
+    val isCustomImported: Boolean = false,
+    val isBundled: Boolean = false
 )
 
 @Immutable
@@ -110,46 +116,260 @@ class VoiceStudioManager(
     val downloadStates: StateFlow<Map<String, ModelDownloadState>> = _downloadStates.asStateFlow()
 
     private val downloadJobs = ConcurrentHashMap<String, Job>()
+    private val builtinExtractMutex = Mutex()
 
     companion object {
+        const val BUILTIN_KOKORO_MODEL_ID = "builtin_kokoro_studio"
+        const val SYSTEM_LIGHT_ENGINE_ID = "__SYSTEM_LIGHT__"
+        private const val BUILTIN_READY_MARKER = ".ready_v136"
+
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36"
 
+        /**
+         * 3 lightweight curated Chinese default voices baked cleanly into the built-in 24kHz Kokoro-82M pack.
+         */
         val BUILT_IN_VOICES = listOf(
             VoiceProfile(
                 id = "builtin_neural",
-                name = "多语原声叙事",
-                subtitle = "免下载即用 · 自动匹配十语种自然声线",
+                name = "晓晓 · 温婉女声",
+                subtitle = "默认内置 · 柔和自然，长篇小说与文学首选",
                 isBuiltIn = true,
-                pitchHz = 172f,
+                language = "zh",
+                pitchHz = 210f,
                 pitchMultiplier = 1.0f,
-                kokoroSpeakerId = 0
-            ),
-            VoiceProfile(
-                id = "builtin_warm_female",
-                name = "温婉书卷女声",
-                subtitle = "柔和舒缓 · 适合文学与长篇小说",
-                isBuiltIn = true,
-                pitchHz = 205f,
-                pitchMultiplier = 1.08f,
-                kokoroSpeakerId = 3
+                kokoroSpeakerId = 0,
+                kokoroV10Sid = 47,
+                kokoroV11Sid = 3
             ),
             VoiceProfile(
                 id = "builtin_calm_male",
-                name = "沉稳磁性男声",
-                subtitle = "低沉浑厚 · 适合悬疑历史与非虚构",
+                name = "云希 · 少年男主",
+                subtitle = "默认内置 · 清朗富有感染力，都市玄幻网文推荐",
                 isBuiltIn = true,
-                pitchHz = 128f,
-                pitchMultiplier = 0.88f,
-                kokoroSpeakerId = 11
+                language = "zh",
+                pitchHz = 135f,
+                pitchMultiplier = 1.0f,
+                kokoroSpeakerId = 1,
+                kokoroV10Sid = 50,
+                kokoroV11Sid = 59
+            ),
+            VoiceProfile(
+                id = "builtin_yunjian",
+                name = "云健 · 悬疑磁性男声",
+                subtitle = "默认内置 · 低沉浑厚，适合悬疑历史与硬核科幻",
+                isBuiltIn = true,
+                language = "zh",
+                pitchHz = 118f,
+                pitchMultiplier = 1.0f,
+                kokoroSpeakerId = 2,
+                kokoroV10Sid = 49,
+                kokoroV11Sid = 60
+            )
+        )
+
+        /**
+         * Extra voices dynamically unlocked when user downloads an extended multilingual/English pack on demand.
+         */
+        val EXTENDED_PRESET_VOICES = listOf(
+            VoiceProfile(
+                id = "builtin_warm_female",
+                name = "晓伊 · 清甜少女",
+                subtitle = "扩展包 · 灵动明朗女声，适合轻小说与治愈日常",
+                isBuiltIn = true,
+                language = "zh",
+                pitchHz = 228f,
+                pitchMultiplier = 1.0f,
+                kokoroSpeakerId = 0,
+                kokoroV10Sid = 48,
+                kokoroV11Sid = 4
+            ),
+            VoiceProfile(
+                id = "builtin_yunyang",
+                name = "云扬 · 沉稳播音男声",
+                subtitle = "扩展包 · 醇厚播音男声，适合社科纪实与非虚构",
+                isBuiltIn = true,
+                language = "zh",
+                pitchHz = 126f,
+                pitchMultiplier = 1.0f,
+                kokoroSpeakerId = 1,
+                kokoroV10Sid = 52,
+                kokoroV11Sid = 66
+            ),
+            VoiceProfile(
+                id = "builtin_xiaoni",
+                name = "晓妮 · 知性柔和女声",
+                subtitle = "扩展包 · 安静平实女声，适合散文随笔与伴读",
+                isBuiltIn = true,
+                language = "zh",
+                pitchHz = 198f,
+                pitchMultiplier = 1.0f,
+                kokoroSpeakerId = 0,
+                kokoroV10Sid = 46,
+                kokoroV11Sid = 8
+            ),
+            VoiceProfile(
+                id = "builtin_xiaobei",
+                name = "晓北 · 亲切自然女声",
+                subtitle = "扩展包 · 鲜活对话女声，适合轻松幽默叙事",
+                isBuiltIn = true,
+                language = "zh",
+                pitchHz = 215f,
+                pitchMultiplier = 1.0f,
+                kokoroSpeakerId = 0,
+                kokoroV10Sid = 45,
+                kokoroV11Sid = 12
+            ),
+            VoiceProfile(
+                id = "builtin_en_heart",
+                name = "Heart · 美音温暖女声",
+                subtitle = "扩展包 · 英语旗舰女声，播客级呼吸韵律",
+                isBuiltIn = true,
+                language = "en",
+                promptText = "The warm morning sunlight streamed through the quiet library window, illuminating pages filled with timeless stories.",
+                pitchHz = 196f,
+                pitchMultiplier = 1.0f,
+                kokoroSpeakerId = 0,
+                kokoroV10Sid = 3,
+                kokoroV11Sid = 0
+            ),
+            VoiceProfile(
+                id = "builtin_en_bella",
+                name = "Bella · 美音清亮女声",
+                subtitle = "扩展包 · 美式叙事女声，适合外刊与现代小说",
+                isBuiltIn = true,
+                language = "en",
+                promptText = "The warm morning sunlight streamed through the quiet library window, illuminating pages filled with timeless stories.",
+                pitchHz = 206f,
+                pitchMultiplier = 1.0f,
+                kokoroSpeakerId = 1,
+                kokoroV10Sid = 2,
+                kokoroV11Sid = 1
+            ),
+            VoiceProfile(
+                id = "builtin_en_michael",
+                name = "Michael · 美音磁性男声",
+                subtitle = "扩展包 · 美式醇厚男声，适合英文传记与悬疑",
+                isBuiltIn = true,
+                language = "en",
+                promptText = "The warm morning sunlight streamed through the quiet library window, illuminating pages filled with timeless stories.",
+                pitchHz = 122f,
+                pitchMultiplier = 1.0f,
+                kokoroSpeakerId = 2,
+                kokoroV10Sid = 16,
+                kokoroV11Sid = 1
+            ),
+            VoiceProfile(
+                id = "builtin_en_emma",
+                name = "Emma · 英音优雅女声",
+                subtitle = "扩展包 · 英伦古典女声，适合古典文学原著",
+                isBuiltIn = true,
+                language = "en",
+                promptText = "The warm morning sunlight streamed through the quiet library window, illuminating pages filled with timeless stories.",
+                pitchHz = 202f,
+                pitchMultiplier = 1.0f,
+                kokoroSpeakerId = 3,
+                kokoroV10Sid = 21,
+                kokoroV11Sid = 2
+            ),
+            VoiceProfile(
+                id = "builtin_en_george",
+                name = "George · 英音绅士男声",
+                subtitle = "扩展包 · 英式低沉男声，适合推理与历史原著",
+                isBuiltIn = true,
+                language = "en",
+                promptText = "The warm morning sunlight streamed through the quiet library window, illuminating pages filled with timeless stories.",
+                pitchHz = 118f,
+                pitchMultiplier = 1.0f,
+                kokoroSpeakerId = 4,
+                kokoroV10Sid = 26,
+                kokoroV11Sid = 2
+            ),
+            VoiceProfile(
+                id = "builtin_ja_alpha",
+                name = "Alpha · 日语自然女声",
+                subtitle = "扩展包 · 日语清澈女声，适合日文轻小说与文学",
+                isBuiltIn = true,
+                language = "ja",
+                promptText = "春の風が静かな図書館の窓を通り抜け、新しい物語のページがゆっくりと開かれていきます。",
+                pitchHz = 214f,
+                pitchMultiplier = 1.0f,
+                kokoroSpeakerId = 0,
+                kokoroV10Sid = 37,
+                kokoroV11Sid = 3
             )
         )
 
         val OFFICIAL_MODEL_CATALOG = listOf(
             CatalogOnnxModel(
+                id = "piper_zh_xiaoya_int8",
+                title = "极速中文女声 · 小雅 (13MB 极速版)",
+                description = "轻量 INT8 量化中文女声，推理速度提升 2.5 倍以上，手机长篇听书零卡顿",
+                sizeLabel = "~13.4 MB",
+                archiveFileName = "vits-piper-zh_CN-xiao_ya-medium-int8.tar.bz2",
+                supportsZeroShotCloning = false,
+                badge = "极速 13MB · 女声"
+            ),
+            CatalogOnnxModel(
+                id = "piper_zh_chaowen_int8",
+                title = "极速中文男声 · 超文 (13MB 极速版)",
+                description = "轻量 INT8 量化中文男声，低占用高流畅度，老机型与高倍速首选",
+                sizeLabel = "~13.4 MB",
+                archiveFileName = "vits-piper-zh_CN-chaowen-medium-int8.tar.bz2",
+                supportsZeroShotCloning = false,
+                badge = "极速 13MB · 男声"
+            ),
+            CatalogOnnxModel(
+                id = "matcha_zh_baker",
+                title = "Matcha 10倍超极速女声 (22kHz 流匹配)",
+                description = "Flow-Matching 超快架构（含 3.7MB HiFiGAN 声码器），比 Kokoro 快 10 倍，长篇听书零卡顿",
+                sizeLabel = "~75 MB",
+                archiveFileName = "matcha-icefall-zh-baker.tar.bz2",
+                supportsZeroShotCloning = false,
+                badge = "10倍极速 · 零卡顿",
+                companionVocoderFileName = "hifigan_v2.onnx"
+            ),
+            CatalogOnnxModel(
+                id = "matcha_zh_en",
+                title = "Matcha-TTS 中英双语流匹配包",
+                description = "Flow-Matching 流匹配架构（含 Vocos-16kHz 声码器），中英混读自然轻快",
+                sizeLabel = "~126 MB",
+                archiveFileName = "matcha-icefall-zh-en.tar.bz2",
+                supportsZeroShotCloning = false,
+                badge = "中英混读 · 极速",
+                companionVocoderFileName = "vocos-16khz-univ.onnx"
+            ),
+            CatalogOnnxModel(
+                id = "kokoro_v10_multi_int8",
+                title = "Kokoro-82M 多语全量包 (中/英/日/法/西 54 音色)",
+                description = "按需下载解锁全部 54 款中英日法西多语 AI 音色（含 Heart、Emma 等）",
+                sizeLabel = "~126 MB",
+                archiveFileName = "kokoro-int8-multi-lang-v1_0.tar.bz2",
+                supportsZeroShotCloning = false,
+                badge = "多语 54 音色"
+            ),
+            CatalogOnnxModel(
+                id = "kokoro_v11_zh_int8",
+                title = "Kokoro v1.1-zh 龙猫百人中文扩展包 (103 音色)",
+                description = "103 款专业录音棚中文男女声线 + 英文声线扩展包",
+                sizeLabel = "~140 MB",
+                archiveFileName = "kokoro-int8-multi-lang-v1_1.tar.bz2",
+                supportsZeroShotCloning = false,
+                badge = "103 中文音色"
+            ),
+            CatalogOnnxModel(
+                id = "kitten_nano_en_v02",
+                title = "KittenTTS v0.2 英语超清轻量包 (8 音色)",
+                description = "24kHz 英语 8 音色超轻量模型，仅 25MB 极速推理英文原著",
+                sizeLabel = "~25 MB",
+                archiveFileName = "kitten-nano-en-v0_2-fp16.tar.bz2",
+                supportsZeroShotCloning = false,
+                badge = "25MB 英语包"
+            ),
+            CatalogOnnxModel(
                 id = "zipvoice_zh_en_int8",
                 title = "ZipVoice 中英零样本声音克隆底模",
-                description = "下载后配合麦克风录 8 秒声音，即可 100% 手机纯离线克隆你的真实音色朗读中英小说",
+                description = "配合麦克风录 8 秒人声即可纯离线复刻你的真实音色朗读中英小说",
                 sizeLabel = "~104 MB",
                 archiveFileName = "sherpa-onnx-zipvoice-distill-int8-zh-en-emilia.tar.bz2",
                 supportsZeroShotCloning = true,
@@ -158,38 +378,11 @@ class VoiceStudioManager(
             CatalogOnnxModel(
                 id = "pocket_en_int8",
                 title = "Pocket-TTS 英语零样本克隆底模",
-                description = "轻量纯离线英语零样本声音克隆引擎，支持复刻自定义录音音色朗读英文原著",
+                description = "纯离线英语零样本声音克隆引擎，支持自定义录音复刻",
                 sizeLabel = "~94 MB",
                 archiveFileName = "sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2",
                 supportsZeroShotCloning = true,
                 badge = "离线真克隆 · 英语"
-            ),
-            CatalogOnnxModel(
-                id = "kokoro_multi_int8",
-                title = "Kokoro-82M 多语种旗舰模型 (.onnx+.bin)",
-                description = "内置 model.int8.onnx + voices.bin（50+ 精品音色），离线支持中/英/日/法/西/意/葡等",
-                sizeLabel = "~140 MB",
-                archiveFileName = "kokoro-int8-multi-lang-v1_1.tar.bz2",
-                supportsZeroShotCloning = false,
-                badge = "多语旗舰 · 50+音色"
-            ),
-            CatalogOnnxModel(
-                id = "piper_en_lessac_int8",
-                title = "Piper 英语超轻量离线语音包",
-                description = "仅 20MB 极速 CPU 离线合成，3~8 倍实时速度，低功耗畅听英文小说",
-                sizeLabel = "~20 MB",
-                archiveFileName = "vits-piper-en_US-lessac-medium-int8.tar.bz2",
-                supportsZeroShotCloning = false,
-                badge = "20MB 超轻量"
-            ),
-            CatalogOnnxModel(
-                id = "vits_zh_ll",
-                title = "VITS 中文多角色离线听书语音包",
-                description = "自然流畅中文离线神经语音模型（含多角色声线，无需联网零流量听小说）",
-                sizeLabel = "~113 MB",
-                archiveFileName = "sherpa-onnx-vits-zh-ll.tar.bz2",
-                supportsZeroShotCloning = false,
-                badge = "中文离线精选"
             )
         )
 
@@ -203,8 +396,17 @@ class VoiceStudioManager(
         fun mirrorUrlsForModel(fileName: String): List<String> {
             val official = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$fileName"
             return listOf(
-                "https://ghfast.top/$official",
                 "https://gh-proxy.com/$official",
+                "https://ghfast.top/$official",
+                official
+            )
+        }
+
+        fun mirrorUrlsForVocoder(fileName: String): List<String> {
+            val official = "https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/$fileName"
+            return listOf(
+                "https://gh-proxy.com/$official",
+                "https://ghfast.top/$official",
                 official
             )
         }
@@ -212,7 +414,71 @@ class VoiceStudioManager(
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
         loadSavedVoices()
+        ensureBuiltinStudioModelReady()
         scanInstalledOnnxModels()
+    }
+
+    /**
+     * Unpacks the bundled 3-speaker 24kHz Kokoro v1.1-zh Studio neural model from APK assets once
+     * (`model.int8.onnx.p0` + `.p1` + `voices.bin` + lexicon + FSTs). Subsequent calls take 0ms.
+     */
+    suspend fun ensureBuiltinStudioModelReady(): File? = withContext(Dispatchers.IO) {
+        builtinExtractMutex.withLock {
+            val destDir = File(modelsDir, BUILTIN_KOKORO_MODEL_ID)
+            val marker = File(destDir, BUILTIN_READY_MARKER)
+            val onnxOut = File(destDir, "model.int8.onnx")
+            val voicesOut = File(destDir, "voices.bin")
+            if (marker.exists() && onnxOut.length() > 80_000_000L && voicesOut.length() > 1_000_000L) {
+                return@withLock destDir
+            }
+
+            runCatching {
+                val assetEntries = context.assets.list("builtin_kokoro").orEmpty().toSet()
+                if ("model.int8.onnx.p0" !in assetEntries || "voices.bin" !in assetEntries) {
+                    return@withLock null
+                }
+
+                if (destDir.exists()) destDir.deleteRecursively()
+                destDir.mkdirs()
+
+                val buf = ByteArray(65536)
+                // Reassemble split ONNX weights (.p0 + .p1) cleanly with 0 extra memory
+                FileOutputStream(onnxOut).use { out ->
+                    for (partName in listOf("model.int8.onnx.p0", "model.int8.onnx.p1")) {
+                        if (partName in assetEntries) {
+                            context.assets.open("builtin_kokoro/$partName").use { input ->
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    out.write(buf, 0, n)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Copy companion lexicons, voices.bin, tokens.txt, and text-normalizer FSTs
+                for (entryName in assetEntries) {
+                    if (entryName.startsWith("model.int8.onnx.")) continue
+                    val outFile = File(destDir, entryName)
+                    context.assets.open("builtin_kokoro/$entryName").use { input ->
+                        FileOutputStream(outFile).use { out ->
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    }
+                }
+
+                marker.writeText("ok", Charsets.UTF_8)
+                destDir
+            }.getOrElse {
+                destDir.deleteRecursively()
+                null
+            }
+        }
     }
 
     fun findVoiceById(id: String): VoiceProfile {
@@ -220,8 +486,33 @@ class VoiceStudioManager(
     }
 
     fun findInstalledModelById(id: String): InstalledOnnxModel? {
-        if (id.isBlank()) return _installedModels.value.firstOrNull()
-        return _installedModels.value.firstOrNull { it.id == id }
+        if (id == SYSTEM_LIGHT_ENGINE_ID) return null
+        val list = _installedModels.value
+        if (id.isBlank()) {
+            return list.firstOrNull { it.id == BUILTIN_KOKORO_MODEL_ID } ?: list.firstOrNull()
+        }
+        return list.firstOrNull { it.id == id }
+            ?: list.firstOrNull { it.id == BUILTIN_KOKORO_MODEL_ID }
+            ?: list.firstOrNull()
+    }
+
+    private fun hasExtendedVoiceModelsInstalled(models: List<InstalledOnnxModel> = _installedModels.value): Boolean {
+        return models.any { !it.isBundled }
+    }
+
+    private fun rebuildVoicesState(
+        customVoicesOverride: List<VoiceProfile>? = null,
+        modelsOverride: List<InstalledOnnxModel>? = null
+    ) {
+        val custom = (customVoicesOverride ?: _voices.value.filter { !it.isBuiltIn })
+            .sortedByDescending { it.createdAt }
+        val models = modelsOverride ?: _installedModels.value
+        val presets = if (hasExtendedVoiceModelsInstalled(models)) {
+            BUILT_IN_VOICES + EXTENDED_PRESET_VOICES
+        } else {
+            BUILT_IN_VOICES
+        }
+        _voices.value = presets + custom
     }
 
     private fun loadSavedVoices() {
@@ -235,38 +526,51 @@ class VoiceStudioManager(
         } else {
             emptyList()
         }
-        _voices.value = BUILT_IN_VOICES + customList.sortedByDescending { it.createdAt }
+        rebuildVoicesState(customVoicesOverride = customList)
     }
 
-    private fun persistCustomVoices(all: List<VoiceProfile>) {
-        val custom = all.filter { !it.isBuiltIn }
-        profilesIndexFile.writeText(gson.toJson(custom), Charsets.UTF_8)
+    private fun persistCustomVoices(custom: List<VoiceProfile>) {
+        profilesIndexFile.writeText(gson.toJson(custom.filter { !it.isBuiltIn }), Charsets.UTF_8)
     }
 
     suspend fun scanInstalledOnnxModels() = withContext(Dispatchers.IO) {
         val detected = ArrayList<InstalledOnnxModel>()
         modelsDir.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
             val spec = SherpaOnnxEngine.inspectAndBuildConfig(dir) ?: return@forEach
+            val isBundled = dir.name == BUILTIN_KOKORO_MODEL_ID
             val catalogMatch = OFFICIAL_MODEL_CATALOG.firstOrNull { it.id == dir.name }
             val size = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             detected.add(
                 InstalledOnnxModel(
                     id = dir.name,
-                    name = catalogMatch?.title ?: readCustomModelTitle(dir),
+                    name = when {
+                        isBundled -> "Kokoro-82M 内置高清中文三音色 (24kHz)"
+                        catalogMatch != null -> catalogMatch.title
+                        else -> readCustomModelTitle(dir)
+                    },
                     archLabel = spec.arch.label,
                     supportsZeroShotCloning = spec.arch.supportsZeroShotCloning,
                     dirPath = dir.absolutePath,
                     sizeBytes = size,
-                    isCustomImported = catalogMatch == null
+                    isCustomImported = !isBundled && catalogMatch == null,
+                    isBundled = isBundled
                 )
             )
         }
-        _installedModels.value = detected.sortedBy { if (it.supportsZeroShotCloning) 0 else 1 }
+        val sortedDetected = detected.sortedWith(
+            compareBy<InstalledOnnxModel> { if (it.isBundled) 0 else if (it.supportsZeroShotCloning) 1 else 2 }
+        )
+        _installedModels.value = sortedDetected
+        rebuildVoicesState(modelsOverride = sortedDetected)
 
-        // Auto-select first installed ONNX model if none currently selected
+        // Default to the bundled 24kHz Kokoro-82M engine unless user explicitly chose another model or SYSTEM_LIGHT_ENGINE_ID
         val curSettings = settingsRepo.getSettingsOnce()
-        if (curSettings.activeOnnxModelId.isBlank() && detected.isNotEmpty()) {
-            settingsRepo.updateActiveOnnxModelId(detected.first().id)
+        if (curSettings.activeOnnxModelId.isBlank() && sortedDetected.isNotEmpty()) {
+            val preferred = sortedDetected.firstOrNull { it.isBundled } ?: sortedDetected.first()
+            settingsRepo.updateActiveOnnxModelId(preferred.id)
+        }
+        if (_voices.value.none { it.id == curSettings.activeVoiceId }) {
+            settingsRepo.updateActiveVoiceId(BUILT_IN_VOICES.first().id)
         }
     }
 
@@ -329,9 +633,9 @@ class VoiceStudioManager(
             File(dir, "voice_meta.json").writeText(metaJson, Charsets.UTF_8)
             packageNvpZip(nvpFile, metaJson, wavFile, binFile)
 
-            val updated = listOf(BUILT_IN_VOICES, listOf(profile), _voices.value.filter { !it.isBuiltIn }).flatten()
-            _voices.value = updated
-            persistCustomVoices(updated)
+            val nextCustom = listOf(profile) + _voices.value.filter { !it.isBuiltIn }
+            rebuildVoicesState(customVoicesOverride = nextCustom)
+            persistCustomVoices(nextCustom)
             settingsRepo.updateActiveVoiceId(profile.id)
             profile
         }
@@ -359,9 +663,9 @@ class VoiceStudioManager(
     suspend fun deleteCustomVoice(voiceId: String) = withContext(Dispatchers.IO) {
         val target = _voices.value.firstOrNull { it.id == voiceId && !it.isBuiltIn } ?: return@withContext
         File(profilesDir, target.id).deleteRecursively()
-        val updated = _voices.value.filterNot { it.id == voiceId }
-        _voices.value = updated
-        persistCustomVoices(updated)
+        val nextCustom = _voices.value.filter { !it.isBuiltIn && it.id != voiceId }
+        rebuildVoicesState(customVoicesOverride = nextCustom)
+        persistCustomVoices(nextCustom)
         if (settingsRepo.getSettingsOnce().activeVoiceId == voiceId) {
             settingsRepo.updateActiveVoiceId(BUILT_IN_VOICES.first().id)
         }
@@ -502,9 +806,9 @@ class VoiceStudioManager(
                             pitchHz = pitchHz,
                             pitchMultiplier = pitchMult
                         )
-                        val updated = listOf(BUILT_IN_VOICES, listOf(profile), _voices.value.filter { !it.isBuiltIn }).flatten()
-                        _voices.value = updated
-                        persistCustomVoices(updated)
+                        val nextCustom = listOf(profile) + _voices.value.filter { !it.isBuiltIn }
+                        rebuildVoicesState(customVoicesOverride = nextCustom)
+                        persistCustomVoices(nextCustom)
                         settingsRepo.updateActiveVoiceId(profile.id)
                         ModelImportOutcome.SuccessVoice(profile)
                     }
@@ -650,9 +954,9 @@ class VoiceStudioManager(
         )
         File(destDir, "voice_meta.json").writeText(gson.toJson(profile), Charsets.UTF_8)
 
-        val updated = listOf(BUILT_IN_VOICES, listOf(profile), _voices.value.filter { !it.isBuiltIn }).flatten()
-        _voices.value = updated
-        persistCustomVoices(updated)
+        val nextCustom = listOf(profile) + _voices.value.filter { !it.isBuiltIn }
+        rebuildVoicesState(customVoicesOverride = nextCustom)
+        persistCustomVoices(nextCustom)
         scope.launch { settingsRepo.updateActiveVoiceId(profile.id) }
         return ModelImportOutcome.SuccessVoice(profile)
     }
@@ -690,13 +994,49 @@ class VoiceStudioManager(
                         if (!downloaded || tempArchive.length() < 100_000L) continue
 
                         updateDlState(item.id) {
-                            it.copy(progress = 0.92f, statusText = "正在解压并校验 ONNX 模型...")
+                            it.copy(progress = 0.88f, statusText = "正在解压模型包...")
                         }
                         if (destDir.exists()) destDir.deleteRecursively()
                         destDir.mkdirs()
                         extractTarArchive(tempArchive, destDir, isBzip2 = true)
                         tempArchive.delete()
 
+                        if (item.companionVocoderFileName.isNotBlank()) {
+                            val vocDest = File(destDir, item.companionVocoderFileName)
+                            var vocOk = false
+                            for (vocUrl in mirrorUrlsForVocoder(item.companionVocoderFileName)) {
+                                if (vocDest.exists()) vocDest.delete()
+                                val vocDownloaded = runCatching {
+                                    downloadFileWithProgress(vocUrl, vocDest) { vProg, mbRead, mbTotal ->
+                                        val vText = if (mbTotal > 0f) {
+                                            "下载声码器 ${"%.1f".format(mbRead)} / ${"%.1f".format(mbTotal)} MB"
+                                        } else {
+                                            "下载声码器 ${"%.1f".format(mbRead)} MB"
+                                        }
+                                        updateDlState(item.id) {
+                                            it.copy(
+                                                isDownloading = true,
+                                                progress = (0.86f + vProg * 0.09f).coerceIn(0.86f, 0.95f),
+                                                statusText = vText
+                                            )
+                                        }
+                                    }
+                                }.getOrDefault(false)
+                                if (vocDownloaded && vocDest.length() > 100_000L) {
+                                    vocOk = true
+                                    break
+                                }
+                            }
+                            if (!vocOk) {
+                                destDir.deleteRecursively()
+                                lastErr = "配套声码器 ${item.companionVocoderFileName} 下载失败"
+                                break
+                            }
+                        }
+
+                        updateDlState(item.id) {
+                            it.copy(progress = 0.97f, statusText = "正在校验 ONNX 模型...")
+                        }
                         scanInstalledOnnxModels()
                         val installed = _installedModels.value.firstOrNull { it.id == item.id }
                         if (installed != null) {
@@ -737,12 +1077,13 @@ class VoiceStudioManager(
     }
 
     suspend fun deleteInstalledModel(modelId: String) = withContext(Dispatchers.IO) {
+        if (modelId == BUILTIN_KOKORO_MODEL_ID) return@withContext
         sherpaEngine.release()
         File(modelsDir, modelId).deleteRecursively()
         scanInstalledOnnxModels()
         val cur = settingsRepo.getSettingsOnce()
         if (cur.activeOnnxModelId == modelId) {
-            val nextId = _installedModels.value.firstOrNull()?.id.orEmpty()
+            val nextId = _installedModels.value.firstOrNull()?.id ?: BUILTIN_KOKORO_MODEL_ID
             settingsRepo.updateActiveOnnxModelId(nextId)
         }
     }

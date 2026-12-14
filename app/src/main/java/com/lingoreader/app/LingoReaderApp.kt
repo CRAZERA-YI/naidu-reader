@@ -34,7 +34,7 @@ class AppContainer(private val appContext: Context) {
     val vocabRepo = VocabRepository(appContext, dbHelper, offlineDictionary)
     val translationService = TranslationService(offlineDictionary, dbHelper)
     val ttsManager = TtsManager(appContext)
-    val sherpaEngine = SherpaOnnxEngine()
+    val sherpaEngine = SherpaOnnxEngine(appContext)
     val voiceStudio = VoiceStudioManager(appContext, settingsRepo, sherpaEngine, applicationScope)
     val micRecorder = MicVoiceRecorder(applicationScope)
     val audiobookPlayer = NovelAudiobookPlayer(appContext, settingsRepo, voiceStudio, sherpaEngine, applicationScope)

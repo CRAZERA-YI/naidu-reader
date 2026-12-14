@@ -458,10 +458,9 @@ object VoiceAudioUtils {
         vec[255] = pitchMult
 
         val kokoroSid = when {
-            medianPitchHz >= 210f -> 0
-            medianPitchHz >= 175f -> 3
-            medianPitchHz >= 135f -> 11
-            else -> 13
+            medianPitchHz >= 172f -> 0 // 晓晓 (温婉女声)
+            medianPitchHz >= 132f -> 1 // 云希 (清朗男声)
+            else -> 2                  // 云健 (浑厚低沉男声)
         }
 
         return AcousticVoiceAnalysis(

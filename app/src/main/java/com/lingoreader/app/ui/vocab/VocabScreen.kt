@@ -308,43 +308,43 @@ fun VocabScreen(
                     title = {
                         Text(
                             text = "单词本",
-                            style = MaterialTheme.typography.headlineMedium.copy(fontSize = 22.sp)
+                            style = MaterialTheme.typography.headlineMedium
                         )
                     },
                     actions = {
-                        IconButton(onClick = { showMutualTranslateSheet = true }) {
-                            Icon(Icons.Rounded.Translate, contentDescription = "多语种互译台")
+                        IconButton(onClick = { showMutualTranslateSheet = true }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Translate, contentDescription = "多语种互译台", modifier = Modifier.size(18.dp))
                         }
-                        IconButton(onClick = { showStatsSheet = true }) {
-                            Icon(Icons.Rounded.BarChart, contentDescription = "学习统计")
+                        IconButton(onClick = { showStatsSheet = true }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.BarChart, contentDescription = "学习统计", modifier = Modifier.size(18.dp))
                         }
-                        IconButton(onClick = onOpenAudioRadio) {
-                            Icon(Icons.Rounded.Headphones, contentDescription = "随身磨耳朵")
+                        IconButton(onClick = onOpenAudioRadio, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Headphones, contentDescription = "随身磨耳朵", modifier = Modifier.size(18.dp))
                         }
                         Box {
-                            IconButton(onClick = { showAddMenu = true }) {
-                                Icon(Icons.Rounded.Add, contentDescription = "添加或导入单词")
+                            IconButton(onClick = { showAddMenu = true }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.Add, contentDescription = "添加或导入单词", modifier = Modifier.size(19.dp))
                             }
                             DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
                                 DropdownMenuItem(
-                                    text = { Text("手动添加单个生词") },
-                                    leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                                    text = { Text("手动添加单个生词", style = MaterialTheme.typography.bodyMedium) },
+                                    leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp)) },
                                     onClick = {
                                         showAddMenu = false
                                         showAddDialog = true
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("粘贴词表批量导入") },
-                                    leadingIcon = { Icon(Icons.Rounded.FileUpload, contentDescription = null) },
+                                    text = { Text("粘贴词表批量导入", style = MaterialTheme.typography.bodyMedium) },
+                                    leadingIcon = { Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(17.dp)) },
                                     onClick = {
                                         showAddMenu = false
                                         showImportDialog = true
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("从 TXT / CSV 文件导入词表") },
-                                    leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
+                                    text = { Text("从 TXT / CSV 文件导入词表", style = MaterialTheme.typography.bodyMedium) },
+                                    leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(17.dp)) },
                                     onClick = {
                                         showAddMenu = false
                                         importFileLauncher.launch(arrayOf("*/*"))
@@ -353,8 +353,8 @@ fun VocabScreen(
                             }
                         }
                         Box {
-                            IconButton(onClick = { showExportMenu = true }) {
-                                Icon(Icons.Rounded.FileDownload, contentDescription = "导出单词本")
+                            IconButton(onClick = { showExportMenu = true }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.FileDownload, contentDescription = "导出单词本", modifier = Modifier.size(18.dp))
                             }
                             DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
                                 DropdownMenuItem(
@@ -865,9 +865,10 @@ private fun VocabDashboardCard(
     val progress = (todayReviewed.toFloat() / dailyGoal.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.62f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+        shape = RoundedCornerShape(15.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // Today's goal & streak header (clickable -> opens full analytics sheet)
@@ -877,12 +878,17 @@ private fun VocabDashboardCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.LocalFireDepartment, contentDescription = null, tint = Color(0xFFD9822B), modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        Icons.Rounded.LocalFireDepartment,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
                     Text(
                         text = "连续打卡 $streakDays 天 · 今日 $todayReviewed/$dailyGoal 词",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
                 TextButton(
@@ -898,20 +904,20 @@ private fun VocabDashboardCard(
                 progress = { progress },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp)),
                 color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                StatColumn(due.toString(), "待复习", MaterialTheme.colorScheme.secondary)
-                StatColumn(stubborn.toString(), "顽固词", Color(0xFFB3261E))
-                StatColumn(total.toString(), "累计词", MaterialTheme.colorScheme.primary)
-                StatColumn(mastered.toString(), "已掌握", MaterialTheme.colorScheme.primary)
+                StatColumn(due.toString(), "待复习", MaterialTheme.colorScheme.primary)
+                StatColumn(stubborn.toString(), "顽固词", MaterialTheme.colorScheme.onSurface)
+                StatColumn(total.toString(), "累计词", MaterialTheme.colorScheme.onSurface)
+                StatColumn(mastered.toString(), "已掌握", MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             Row(
@@ -994,12 +1000,13 @@ private fun VocabWordCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        shape = RoundedCornerShape(16.dp),
-        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
         border = BorderStroke(
-            width = if (isSelected) 1.6.dp else 1.dp,
+            width = if (isSelected) 1.4.dp else 0.7.dp,
             color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
         )
     ) {

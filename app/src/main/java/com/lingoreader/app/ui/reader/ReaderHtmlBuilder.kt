@@ -347,6 +347,7 @@ $chapterBodyHtml
   var totalPages = 1;
   var pageWidth = Math.max(1, window.innerWidth);
   var currentMarginPx = ${settings.horizontalMarginDp};
+  var extraBottomInsetPx = 0;
 
   // Animation state (pure rAF for silky 60/120fps, zero stutter)
   var animRafId = 0;
@@ -438,7 +439,7 @@ $chapterBodyHtml
 
   function applyColumnGeometryTo(el, vw, vh, colW, margin) {
     el.style.width = vw + 'px';
-    el.style.height = (vh - 58) + 'px';
+    el.style.height = Math.max(160, vh - 58 - extraBottomInsetPx) + 'px';
     el.style.paddingLeft = margin + 'px';
     el.style.paddingRight = margin + 'px';
     el.style.columnWidth = colW + 'px';
@@ -1175,6 +1176,17 @@ $chapterBodyHtml
     });
   };
 
+  window.setAudiobookBottomInset = function(extraPx) {
+    var nextInset = Math.max(0, Number(extraPx) || 0);
+    if (nextInset === extraBottomInsetPx) return;
+    var prevRatio = totalPages <= 1 ? 0 : currentPage / (totalPages - 1);
+    extraBottomInsetPx = nextInset;
+    syncUnderContent();
+    requestAnimationFrame(function() {
+      relayoutPages(prevRatio);
+    });
+  };
+
   // ---- Graded Multilingual Vocabulary Highlighting (Time-Sliced <= 4.5ms/frame for 120fps!) ----
 
   var highlightTaskToken = 0;
@@ -1456,38 +1468,8 @@ $chapterBodyHtml
   }
   window.clearTtsHighlight = clearTtsHighlight;
 
-  window.getFirstVisibleTextSnippet = function() {
-    if (!contentEl) return '';
-    var walker = document.createTreeWalker(contentEl, NodeFilter.SHOW_TEXT, {
-      acceptNode: function(node) {
-        if (!node.nodeValue || !LETTER_RE.test(node.nodeValue)) return NodeFilter.FILTER_REJECT;
-        var p = node.parentNode;
-        if (!p) return NodeFilter.FILTER_REJECT;
-        var tag = p.tagName;
-        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'RT' || tag === 'RP') return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
-      }
-    });
-    var r = document.createRange();
-    var n;
-    while ((n = walker.nextNode())) {
-      r.selectNodeContents(n);
-      var rect = r.getBoundingClientRect();
-      if (rect.width > 0 && rect.right > 16 && rect.left < pageWidth - 16 && rect.top >= 0) {
-        var s = n.nodeValue.replace(/\s+/g, ' ').trim();
-        if (s.length >= 3) return s.slice(0, 32);
-      }
-    }
-    return '';
-  };
-
-  window.highlightTtsSentence = function(sentenceText, sentenceIndex) {
-    clearTtsHighlight();
-    var needle = (sentenceText || '').replace(/\s+/g, ' ').trim();
-    if (!needle || !contentEl) return;
-    if (sentenceIndex === 0) lastTtsCharCursor = 0;
-
-    // Build normalized linear text index across readable text nodes
+  function buildReadableLinearIndex() {
+    if (!contentEl) return { entries: [], fullNorm: '', nodeStart: new Map(), nodes: [] };
     var walker = document.createTreeWalker(contentEl, NodeFilter.SHOW_TEXT, {
       acceptNode: function(node) {
         if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
@@ -1501,28 +1483,149 @@ $chapterBodyHtml
 
     var entries = [];
     var normChars = [];
+    var nodeStart = new Map();
+    var nodes = [];
     var prevWasSpace = true;
     var tNode;
     while ((tNode = walker.nextNode())) {
       var raw = tNode.nodeValue;
+      var recordedNode = false;
       for (var ci = 0; ci < raw.length; ci++) {
         var ch = raw.charAt(ci);
         var isSp = /\s/.test(ch);
         if (isSp) {
           if (!prevWasSpace) {
+            if (!recordedNode) {
+              nodeStart.set(tNode, entries.length);
+              nodes.push(tNode);
+              recordedNode = true;
+            }
             entries.push({ node: tNode, idx: ci });
             normChars.push(' ');
             prevWasSpace = true;
           }
         } else {
+          if (!recordedNode) {
+            nodeStart.set(tNode, entries.length);
+            nodes.push(tNode);
+            recordedNode = true;
+          }
           entries.push({ node: tNode, idx: ci });
           normChars.push(ch);
           prevWasSpace = false;
         }
       }
     }
+    return {
+      entries: entries,
+      fullNorm: normChars.join(''),
+      nodeStart: nodeStart,
+      nodes: nodes
+    };
+  }
 
-    var fullNorm = normChars.join('');
+  function resolveCharOffset(index, textNode, rawIdx) {
+    var start = index.nodeStart.get(textNode);
+    if (start === undefined) return -1;
+    var entries = index.entries;
+    for (var i = start; i < entries.length && entries[i].node === textNode; i++) {
+      if (entries[i].idx >= rawIdx) return i;
+    }
+    return start;
+  }
+
+  window.getCurrentPageStartAnchor = function() {
+    var index = buildReadableLinearIndex();
+    var total = index.fullNorm.length;
+    if (!total || !contentEl) {
+      return JSON.stringify({ charOffset: 0, totalChars: 0, snippet: '' });
+    }
+    var vh = Math.max(200, window.innerHeight);
+    var probeXs = [
+      Math.max(8, currentMarginPx + 6),
+      Math.max(16, currentMarginPx + 24),
+      Math.max(32, currentMarginPx + 52),
+      Math.floor(pageWidth * 0.35)
+    ];
+
+    // Stage 1: Fast top-to-bottom caret hit-testing within the visible viewport
+    var charRange = document.createRange();
+    for (var py = 28; py <= vh - 68; py += 18) {
+      for (var xi = 0; xi < probeXs.length; xi++) {
+        var px = probeXs[xi];
+        if (px >= pageWidth - 8) continue;
+        var cr = getCaretRange(px, py);
+        if (!cr || !cr.startContainer || cr.startContainer.nodeType !== 3) continue;
+        var tn = cr.startContainer;
+        if (!index.nodeStart.has(tn)) continue;
+        var tLen = tn.nodeValue ? tn.nodeValue.length : 0;
+        if (tLen <= 0) continue;
+        var off = Math.min(Math.max(0, cr.startOffset), tLen - 1);
+        try {
+          charRange.setStart(tn, off);
+          charRange.setEnd(tn, Math.min(tLen, off + 1));
+          var rect = charRange.getBoundingClientRect();
+          if (rect.width > 0 && rect.left >= -2 && rect.left < pageWidth - 4 && rect.top >= 14 && rect.bottom <= vh - 36) {
+            var co = resolveCharOffset(index, tn, off);
+            if (co >= 0) {
+              var snip = index.fullNorm.slice(co, co + 64).trim();
+              if (snip.length >= 2) {
+                return JSON.stringify({ charOffset: co, totalChars: total, snippet: snip });
+              }
+            }
+          }
+        } catch (err) {}
+      }
+    }
+
+    // Stage 2: Exact character-level rect scan across text nodes intersecting visible page [0, pageWidth]
+    var nodeRange = document.createRange();
+    for (var ni = 0; ni < index.nodes.length; ni++) {
+      var cand = index.nodes[ni];
+      var txt = cand.nodeValue || '';
+      if (!txt.trim()) continue;
+      try {
+        nodeRange.selectNodeContents(cand);
+        var nr = nodeRange.getBoundingClientRect();
+        if (nr.right <= 2 || nr.left >= pageWidth - 4 || nr.bottom <= 14) continue;
+        for (var ci = 0; ci < txt.length; ci++) {
+          if (/\s/.test(txt.charAt(ci))) continue;
+          charRange.setStart(cand, ci);
+          charRange.setEnd(cand, ci + 1);
+          var crRect = charRange.getBoundingClientRect();
+          if (crRect.width > 0 && crRect.left >= -2 && crRect.left < pageWidth - 4 && crRect.top >= 14 && crRect.bottom <= vh - 36) {
+            var co2 = resolveCharOffset(index, cand, ci);
+            if (co2 >= 0) {
+              var snip2 = index.fullNorm.slice(co2, co2 + 64).trim();
+              if (snip2.length >= 2) {
+                return JSON.stringify({ charOffset: co2, totalChars: total, snippet: snip2 });
+              }
+            }
+          }
+        }
+      } catch (err2) {}
+    }
+
+    return JSON.stringify({ charOffset: 0, totalChars: total, snippet: '' });
+  };
+
+  window.getFirstVisibleTextSnippet = function() {
+    try {
+      return JSON.parse(window.getCurrentPageStartAnchor()).snippet || '';
+    } catch (e) {
+      return '';
+    }
+  };
+
+  window.highlightTtsSentence = function(sentenceText, sentenceIndex) {
+    clearTtsHighlight();
+    var needle = (sentenceText || '').replace(/\s+/g, ' ').trim();
+    if (!needle || !contentEl) return;
+    if (sentenceIndex === 0) lastTtsCharCursor = 0;
+
+    var index = buildReadableLinearIndex();
+    var entries = index.entries;
+    var fullNorm = index.fullNorm;
     // Probe with first 28 chars of needle in case long sentence was chunked or punctuation normalized
     var probe = needle.length > 32 ? needle.slice(0, 32) : needle;
     var searchFrom = Math.max(0, lastTtsCharCursor - 24);
@@ -1537,7 +1640,7 @@ $chapterBodyHtml
 
     var hitEnd = Math.min(entries.length, hitStart + needle.length);
     // Trim trailing spaces if needle overshot slightly
-    while (hitEnd > hitStart + 1 && normChars[hitEnd - 1] === ' ') hitEnd--;
+    while (hitEnd > hitStart + 1 && fullNorm.charAt(hitEnd - 1) === ' ') hitEnd--;
     lastTtsCharCursor = hitEnd;
 
     // Group contiguous character spans per text node and wrap safely in reverse order

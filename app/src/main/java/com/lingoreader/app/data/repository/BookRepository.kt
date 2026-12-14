@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import com.lingoreader.app.data.db.AppDatabaseHelper
 import com.lingoreader.app.data.model.Book
 import com.lingoreader.app.data.model.BookFormat
+import com.lingoreader.app.data.model.BookShelf
 import com.lingoreader.app.data.model.ParsedBook
 import com.lingoreader.app.data.prefs.SettingsRepository
 import com.lingoreader.app.parser.BookParserFactory
@@ -28,6 +29,9 @@ class BookRepository(
     private val _books = MutableStateFlow<List<Book>>(emptyList())
     val books: StateFlow<List<Book>> = _books.asStateFlow()
 
+    private val _shelves = MutableStateFlow<List<BookShelf>>(emptyList())
+    val shelves: StateFlow<List<BookShelf>> = _shelves.asStateFlow()
+
     private val parsedCache = ConcurrentHashMap<String, ParsedBook>()
 
     private val booksRootDir: File
@@ -38,7 +42,12 @@ class BookRepository(
             seedSampleBooks()
             settingsRepo.markSamplesSeeded()
         }
+        refreshShelves()
         refreshBooks()
+    }
+
+    suspend fun refreshShelves() = withContext(Dispatchers.IO) {
+        _shelves.value = db.getAllShelves()
     }
 
     suspend fun refreshBooks() = withContext(Dispatchers.IO) {
@@ -60,7 +69,7 @@ class BookRepository(
         parsed
     }
 
-    suspend fun importFromUri(uri: Uri): Result<Book> = withContext(Dispatchers.IO) {
+    suspend fun importFromUri(uri: Uri, targetShelfId: String = ""): Result<Book> = withContext(Dispatchers.IO) {
         runCatching {
             val displayName = resolveDisplayName(uri) ?: "Imported_${System.currentTimeMillis()}.txt"
             val mime = context.contentResolver.getType(uri).orEmpty()
@@ -101,7 +110,8 @@ class BookRepository(
                 fileSize = destFile.length(),
                 addedAt = System.currentTimeMillis(),
                 lastReadAt = 0L,
-                language = detectedLang
+                language = detectedLang,
+                shelfId = targetShelfId.trim()
             )
             db.upsertBook(book)
             parsedCache[book.id] = parsed
@@ -136,6 +146,54 @@ class BookRepository(
                 }
             }
         }
+
+    suspend fun createShelf(name: String): BookShelf = withContext(Dispatchers.IO) {
+        val clean = name.trim().take(24)
+        val nextOrder = (_shelves.value.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        val shelf = BookShelf(
+            id = "shelf_${UUID.randomUUID().toString().take(8)}",
+            name = clean,
+            sortOrder = nextOrder,
+            createdAt = System.currentTimeMillis()
+        )
+        db.upsertShelf(shelf)
+        refreshShelves()
+        shelf
+    }
+
+    suspend fun renameShelf(shelfId: String, newName: String) = withContext(Dispatchers.IO) {
+        val clean = newName.trim().take(24)
+        if (clean.isEmpty()) return@withContext
+        db.renameShelf(shelfId, clean)
+        refreshShelves()
+    }
+
+    suspend fun deleteShelf(shelfId: String) = withContext(Dispatchers.IO) {
+        db.deleteShelf(shelfId)
+        refreshShelves()
+        refreshBooks()
+    }
+
+    suspend fun moveBooksToShelf(bookIds: Collection<String>, shelfId: String) = withContext(Dispatchers.IO) {
+        if (bookIds.isEmpty()) return@withContext
+        db.updateBooksShelf(bookIds, shelfId)
+        val idSet = bookIds.toSet()
+        _books.value = _books.value.map { b ->
+            if (b.id in idSet) b.copy(shelfId = shelfId.trim()) else b
+        }
+    }
+
+    suspend fun batchDeleteBooks(targets: Collection<Book>) = withContext(Dispatchers.IO) {
+        for (book in targets) {
+            parsedCache.remove(book.id)
+            db.deleteBook(book.id)
+            val bookDir = File(book.filePath).parentFile
+            if (bookDir != null && bookDir.parentFile?.absolutePath == booksRootDir.absolutePath) {
+                bookDir.deleteRecursively()
+            }
+        }
+        refreshBooks()
+    }
 
     suspend fun deleteBook(book: Book) = withContext(Dispatchers.IO) {
         parsedCache.remove(book.id)

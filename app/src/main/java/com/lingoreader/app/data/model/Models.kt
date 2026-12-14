@@ -71,6 +71,29 @@ enum class BookFormat(val label: String, val extension: String) {
 }
 
 @Immutable
+data class BookShelf(
+    val id: String,
+    val name: String,
+    val sortOrder: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+enum class BookSortMode(val id: String, val label: String) {
+    RECENT_READ("recent_read", "最近阅读"),
+    RECENT_ADDED("recent_added", "最近导入"),
+    TITLE_ASC("title_asc", "书名排序 (A-Z/拼音)"),
+    PROGRESS_DESC("progress_desc", "阅读进度 (高→低)"),
+    PROGRESS_UNREAD("progress_unread", "未读优先 (低→高)"),
+    AUTHOR_ASC("author_asc", "作者排序"),
+    SIZE_DESC("size_desc", "文件大小"),
+    FORMAT_GROUP("format_group", "文件格式");
+
+    companion object {
+        fun fromId(id: String?): BookSortMode = entries.find { it.id == id } ?: RECENT_READ
+    }
+}
+
+@Immutable
 data class Book(
     val id: String,
     val title: String,
@@ -84,7 +107,8 @@ data class Book(
     val fileSize: Long = 0L,
     val addedAt: Long = System.currentTimeMillis(),
     val lastReadAt: Long = 0L,
-    val language: String = "en"
+    val language: String = "en",
+    val shelfId: String = ""
 ) {
     val overallProgress: Float
         get() {
@@ -418,5 +442,8 @@ data class AppSettings(
     val remoteCloneEnabled: Boolean = false,
     val remoteCloneApiUrl: String = "https://api.siliconflow.cn/v1",
     val remoteCloneApiKey: String = "",
-    val remoteCloneModel: String = "FunAudioLLM/CosyVoice2-0.5B"
+    val remoteCloneModel: String = "FunAudioLLM/CosyVoice2-0.5B",
+    val vocabModuleEnabled: Boolean = true,
+    val bookSortMode: BookSortMode = BookSortMode.RECENT_READ,
+    val bookshelfGridMode: Boolean = true
 )

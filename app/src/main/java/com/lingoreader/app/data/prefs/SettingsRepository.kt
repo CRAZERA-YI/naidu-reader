@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.lingoreader.app.data.model.AppSettings
+import com.lingoreader.app.data.model.BookSortMode
 import com.lingoreader.app.data.model.OnlineEngine
 import com.lingoreader.app.data.model.PageTurnMode
 import com.lingoreader.app.data.model.ReaderFont
@@ -59,6 +60,9 @@ class SettingsRepository(
         val REMOTE_CLONE_API_URL = stringPreferencesKey("remote_clone_api_url")
         val REMOTE_CLONE_API_KEY = stringPreferencesKey("remote_clone_api_key")
         val REMOTE_CLONE_MODEL = stringPreferencesKey("remote_clone_model")
+        val VOCAB_MODULE_ENABLED = booleanPreferencesKey("vocab_module_enabled")
+        val BOOK_SORT_MODE = stringPreferencesKey("book_sort_mode")
+        val BOOKSHELF_GRID_MODE = booleanPreferencesKey("bookshelf_grid_mode")
         val SAMPLES_SEEDED = booleanPreferencesKey("samples_seeded_v1")
     }
 
@@ -92,7 +96,10 @@ class SettingsRepository(
             remoteCloneEnabled = prefs[Keys.REMOTE_CLONE_ENABLED] ?: false,
             remoteCloneApiUrl = prefs[Keys.REMOTE_CLONE_API_URL] ?: "https://api.siliconflow.cn/v1",
             remoteCloneApiKey = prefs[Keys.REMOTE_CLONE_API_KEY] ?: "",
-            remoteCloneModel = prefs[Keys.REMOTE_CLONE_MODEL] ?: "FunAudioLLM/CosyVoice2-0.5B"
+            remoteCloneModel = prefs[Keys.REMOTE_CLONE_MODEL] ?: "FunAudioLLM/CosyVoice2-0.5B",
+            vocabModuleEnabled = prefs[Keys.VOCAB_MODULE_ENABLED] ?: true,
+            bookSortMode = BookSortMode.fromId(prefs[Keys.BOOK_SORT_MODE]),
+            bookshelfGridMode = prefs[Keys.BOOKSHELF_GRID_MODE] ?: true
         )
     }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, AppSettings())
 
@@ -210,5 +217,17 @@ class SettingsRepository(
             it[Keys.REMOTE_CLONE_API_KEY] = apiKey.trim()
             it[Keys.REMOTE_CLONE_MODEL] = model.trim()
         }
+    }
+
+    suspend fun updateVocabModuleEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.VOCAB_MODULE_ENABLED] = enabled }
+    }
+
+    suspend fun updateBookSortMode(mode: BookSortMode) {
+        context.dataStore.edit { it[Keys.BOOK_SORT_MODE] = mode.id }
+    }
+
+    suspend fun updateBookshelfGridMode(isGrid: Boolean) {
+        context.dataStore.edit { it[Keys.BOOKSHELF_GRID_MODE] = isGrid }
     }
 }

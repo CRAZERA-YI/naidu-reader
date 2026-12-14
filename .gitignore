@@ -23,6 +23,7 @@ google-services.json
 ios/*.xcodeproj/
 ios/build/
 build_ipa/
+voice_packs/
 
 # IntelliJ / Android Studio / VS Code
 *.iml

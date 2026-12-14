@@ -34,7 +34,12 @@ object TxtParser {
 
         for (line in lines) {
             val trimmed = line.trim()
-            if (trimmed.isNotEmpty() && trimmed.length <= 120 && CHAPTER_HEADING_REGEX.matches(trimmed)) {
+            val len = trimmed.length
+            val mayBeHeading = len in 2..80 && trimmed[0].let { ch ->
+                ch == '第' || ch == '序' || ch == '引' || ch == '尾' || ch == '番' ||
+                    (ch in 'A'..'Z' || ch in 'a'..'z')
+            }
+            if (mayBeHeading && CHAPTER_HEADING_REGEX.matches(trimmed)) {
                 if (currentLines.any { it.isNotBlank() }) {
                     rawSections.add(currentTitle to currentLines)
                 }
@@ -141,7 +146,8 @@ object TxtParser {
     }
 
     private fun buildChapterHtml(title: String?, paragraphs: List<String>): String {
-        val sb = StringBuilder()
+        val estCapacity = paragraphs.sumOf { it.length + 10 } + 64
+        val sb = StringBuilder(estCapacity)
         if (!title.isNullOrBlank()) {
             sb.append("<h1>").append(HtmlEscape.escape(title)).append("</h1>\n")
         }
