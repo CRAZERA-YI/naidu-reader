@@ -59,6 +59,7 @@ import androidx.navigation.navArgument
 import com.lingoreader.app.data.model.ReviewMode
 import com.lingoreader.app.data.model.ReviewScope
 import com.lingoreader.app.ui.bookshelf.BookshelfScreen
+import com.lingoreader.app.ui.reader.GlobalAudiobookMiniBar
 import com.lingoreader.app.ui.reader.ReaderScreen
 import com.lingoreader.app.ui.settings.SettingsScreen
 import com.lingoreader.app.ui.theme.LingoReaderTheme
@@ -144,6 +145,8 @@ private fun LingoReaderRoot(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val settings by container.settingsRepo.settingsFlow.collectAsState()
+    val audiobookState by container.audiobookPlayer.state.collectAsState()
+    val voices by container.voiceStudio.voices.collectAsState()
 
     val visibleTabs = remember(settings.vocabModuleEnabled) {
         if (settings.vocabModuleEnabled) {
@@ -184,6 +187,25 @@ private fun LingoReaderRoot(
                     tonalElevation = 0.dp
                 ) {
                     Column(modifier = Modifier.navigationBarsPadding()) {
+                        if (audiobookState.isActive) {
+                            val activeVoice = remember(voices, settings.activeVoiceId) {
+                                voices.firstOrNull { it.id == settings.activeVoiceId } ?: voices.first()
+                            }
+                            GlobalAudiobookMiniBar(
+                                state = audiobookState,
+                                activeVoice = activeVoice,
+                                onOpenReader = {
+                                    if (audiobookState.bookId.isNotBlank()) {
+                                        navController.navigate("reader/${audiobookState.bookId}?chapter=${audiobookState.chapterIndex}") {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                },
+                                onTogglePlay = { container.audiobookPlayer.togglePlayPause() },
+                                onNextSentence = { container.audiobookPlayer.skipNextSentence() },
+                                onExit = { container.audiobookPlayer.exitAudiobook() }
+                            )
+                        }
                         HorizontalDivider(
                             thickness = 0.5.dp,
                             color = MaterialTheme.colorScheme.outlineVariant

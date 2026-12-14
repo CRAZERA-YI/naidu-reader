@@ -120,9 +120,13 @@ class NovelAudiobookPlayer(
     private val _state = MutableStateFlow(AudiobookUiState())
     val state: StateFlow<AudiobookUiState> = _state.asStateFlow()
 
-    // Invoked on Main thread when current chapter finishes reading and sleepMode != END_OF_CHAPTER
+    // Invoked on Main thread when ReaderScreen is active and current chapter finishes reading
     @Volatile
     var onRequestNextChapter: (() -> Unit)? = null
+
+    // Invoked in background when user left ReaderScreen and audiobook finishes current chapter
+    @Volatile
+    var onBackgroundNextChapter: (suspend (bookId: String, nextChapterIndex: Int) -> Unit)? = null
 
     private var playLoopJob: Job? = null
     private var synthProducerJob: Job? = null
@@ -426,10 +430,12 @@ class NovelAudiobookPlayer(
             if (!isActive || _state.value.isActive) return@launch
 
             val installed = ensureActiveOnnxInstalled() ?: return@launch
+            val voice = voiceStudio.findVoiceById(settings.activeVoiceId)
+            val modelDir = voiceStudio.resolveModelDirForVoice(installed, voice)
             if (sherpaEngine.supportsDualWorker) {
-                sherpaEngine.warmUpPreloadWorker(File(installed.dirPath))
+                sherpaEngine.warmUpPreloadWorker(modelDir)
             } else {
-                sherpaEngine.warmUp(File(installed.dirPath))
+                sherpaEngine.warmUp(modelDir)
             }
             if (!isActive || _state.value.isActive) return@launch
 
@@ -470,7 +476,8 @@ class NovelAudiobookPlayer(
         warmupJob = scope.launch(primarySynthDispatcher) {
             val installed = ensureActiveOnnxInstalled()
             if (installed != null) {
-                val modelDir = File(installed.dirPath)
+                val voice = voiceStudio.findVoiceById(settings.activeVoiceId)
+                val modelDir = voiceStudio.resolveModelDirForVoice(installed, voice)
                 sherpaEngine.warmUp(modelDir)
                 if (sherpaEngine.supportsDualWorker) {
                     scope.launch(preloadSynthDispatcher) {
@@ -586,8 +593,10 @@ class NovelAudiobookPlayer(
             if (settings.activeOnnxModelId == VoiceStudioManager.SYSTEM_LIGHT_ENGINE_ID) return@launch
 
             val installed = ensureActiveOnnxInstalled() ?: return@launch
+            val voice = voiceStudio.findVoiceById(settings.activeVoiceId)
+            val modelDir = voiceStudio.resolveModelDirForVoice(installed, voice)
             if (sherpaEngine.supportsDualWorker) {
-                sherpaEngine.warmUpPreloadWorker(File(installed.dirPath))
+                sherpaEngine.warmUpPreloadWorker(modelDir)
             }
 
             // First preload every remaining sentence in current chapter
@@ -700,8 +709,17 @@ class NovelAudiobookPlayer(
                         _state.update { it.copy(sleepMode = AudiobookSleepMode.OFF) }
                     }
                 } else {
-                    withContext(Dispatchers.Main) {
-                        onRequestNextChapter?.invoke()
+                    val readerCallback = onRequestNextChapter
+                    if (readerCallback != null) {
+                        withContext(Dispatchers.Main) {
+                            readerCallback.invoke()
+                        }
+                    } else {
+                        val curBookId = _state.value.bookId
+                        val nextIdx = _state.value.chapterIndex + 1
+                        scope.launch(Dispatchers.IO) {
+                            onBackgroundNextChapter?.invoke(curBookId, nextIdx)
+                        }
                     }
                 }
             }
@@ -928,7 +946,7 @@ class NovelAudiobookPlayer(
                         installedOnnx.supportsZeroShotCloning && refWav?.exists() == true ->
                             "离线真克隆 · $shortVoice"
                         installedOnnx.isBundled ->
-                            "24kHz AI · $shortVoice"
+                            "极速 AI · $shortVoice"
                         else ->
                             "极速 ONNX · ${installedOnnx.name.take(10)}"
                     }
@@ -971,8 +989,9 @@ class NovelAudiobookPlayer(
                     // Step C: Stream on Primary Worker and persist to disk cache
                     val collectedChunks = ArrayList<SynthesizedPcm>(6)
                     var emittedAny = false
+                    val resolvedModelDir = voiceStudio.resolveModelDirForVoice(installedOnnx, voice)
                     val completedCleanly = sherpaEngine.synthesizeStreaming(
-                        modelDir = File(installedOnnx.dirPath),
+                        modelDir = resolvedModelDir,
                         text = normalizedForOnnx,
                         speed = speed,
                         speakerId = voice.kokoroSpeakerId,
@@ -1506,8 +1525,9 @@ class NovelAudiobookPlayer(
                 return false
             }
             val refWav = voice.wavPath.takeIf { it.isNotBlank() }?.let { File(it) }
+            val resolvedModelDir = voiceStudio.resolveModelDirForVoice(installedOnnx, voice)
             val pcm = sherpaEngine.synthesizeForPreload(
-                modelDir = File(installedOnnx.dirPath),
+                modelDir = resolvedModelDir,
                 text = normalizedForOnnx,
                 speed = speed,
                 speakerId = voice.kokoroSpeakerId,

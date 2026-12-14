@@ -66,11 +66,13 @@ class SherpaOnnxEngine(context: Context? = null) {
     private var primaryModelDir: String = ""
     private var primaryTts: OfflineTts? = null
     private var primaryArch: OnnxArchType? = null
+    private var primaryHasEspeak: Boolean = false
 
     private val preloadMutex = Mutex()
     private var preloadModelDir: String = ""
     private var preloadTts: OfflineTts? = null
     private var preloadArch: OnnxArchType? = null
+    private var preloadHasEspeak: Boolean = false
 
     @Volatile
     private var abortPrimary = false
@@ -164,6 +166,7 @@ class SherpaOnnxEngine(context: Context? = null) {
             abortPrimary = false
             try {
                 val (tts, arch) = ensurePrimaryModelLoadedLocked(modelDir) ?: return@withLock null
+                val inputText = prepareInputText(arch, primaryHasEspeak, cleanText)
                 val genCfg = buildGenerationConfigLocked(
                     arch = arch,
                     numSpeakers = tts.numSpeakers().coerceAtLeast(1),
@@ -173,7 +176,7 @@ class SherpaOnnxEngine(context: Context? = null) {
                     referenceWavFile = referenceWavFile,
                     referencePromptText = referencePromptText
                 )
-                val generated = tts.generateWithConfigAndCallback(cleanText, genCfg) {
+                val generated = tts.generateWithConfigAndCallback(inputText, genCfg) {
                     if (abortPrimary) 0 else 1
                 }
                 if (abortPrimary || generated.samples.isEmpty()) return@withLock null
@@ -209,6 +212,7 @@ class SherpaOnnxEngine(context: Context? = null) {
                 abortPreload = false
                 synthesizeMergedChunksLocked(
                     loader = { ensurePreloadModelLoadedLocked(modelDir) },
+                    hasEspeak = { preloadHasEspeak },
                     shouldAbort = { abortPreload },
                     cleanText = cleanText,
                     speed = speed,
@@ -223,6 +227,7 @@ class SherpaOnnxEngine(context: Context? = null) {
                 abortPreload = false
                 synthesizeMergedChunksLocked(
                     loader = { ensurePrimaryModelLoadedLocked(modelDir) },
+                    hasEspeak = { primaryHasEspeak },
                     shouldAbort = { abortPreload || abortPrimary },
                     cleanText = cleanText,
                     speed = speed,
@@ -235,8 +240,14 @@ class SherpaOnnxEngine(context: Context? = null) {
         }
     }
 
+    private fun prepareInputText(arch: OnnxArchType, hasEspeak: Boolean, text: String): String {
+        // Lexicon-only Chinese VITS/Piper models lowercase keys in InitLexicon; normalize ASCII case to avoid OOV
+        return if (arch == OnnxArchType.VITS_PIPER && !hasEspeak) text.lowercase() else text
+    }
+
     private fun synthesizeMergedChunksLocked(
         loader: () -> Pair<OfflineTts, OnnxArchType>?,
+        hasEspeak: () -> Boolean,
         shouldAbort: () -> Boolean,
         cleanText: String,
         speed: Float,
@@ -247,6 +258,7 @@ class SherpaOnnxEngine(context: Context? = null) {
     ): SynthesizedPcm? {
         return try {
             val (tts, arch) = loader() ?: return null
+            val inputText = prepareInputText(arch, hasEspeak(), cleanText)
             val sr = tts.sampleRate().coerceAtLeast(16000)
             val genCfg = buildGenerationConfigLocked(
                 arch = arch,
@@ -258,7 +270,7 @@ class SherpaOnnxEngine(context: Context? = null) {
                 referencePromptText = referencePromptText
             )
             val chunks = ArrayList<ShortArray>(6)
-            tts.generateWithConfigAndCallback(cleanText, genCfg) { chunkFloats ->
+            tts.generateWithConfigAndCallback(inputText, genCfg) { chunkFloats ->
                 if (shouldAbort()) return@generateWithConfigAndCallback 0
                 if (chunkFloats.isNotEmpty()) {
                     val shorts = trimAndFadePcm(chunkFloats, sr, headMs = 8, tailMs = 14)
@@ -306,6 +318,7 @@ class SherpaOnnxEngine(context: Context? = null) {
             var emittedAny = false
             try {
                 val (tts, arch) = ensurePrimaryModelLoadedLocked(modelDir) ?: return@withLock false
+                val inputText = prepareInputText(arch, primaryHasEspeak, cleanText)
                 val sr = tts.sampleRate().coerceAtLeast(16000)
                 val genCfg = buildGenerationConfigLocked(
                     arch = arch,
@@ -316,7 +329,7 @@ class SherpaOnnxEngine(context: Context? = null) {
                     referenceWavFile = referenceWavFile,
                     referencePromptText = referencePromptText
                 )
-                tts.generateWithConfigAndCallback(cleanText, genCfg) { chunkFloats ->
+                tts.generateWithConfigAndCallback(inputText, genCfg) { chunkFloats ->
                     if (abortPrimary) return@generateWithConfigAndCallback 0
                     if (chunkFloats.isNotEmpty()) {
                         val shorts = trimAndFadePcm(chunkFloats, sr, headMs = 8, tailMs = 14)
@@ -346,6 +359,7 @@ class SherpaOnnxEngine(context: Context? = null) {
             val created = createOfflineTtsSafe(spec)
             primaryTts = created
             primaryArch = spec.arch
+            primaryHasEspeak = spec.config.model.vits.dataDir.isNotBlank()
             primaryModelDir = canonical
         }
         val tts = primaryTts ?: return null
@@ -363,6 +377,7 @@ class SherpaOnnxEngine(context: Context? = null) {
             val created = createOfflineTtsSafe(spec)
             preloadTts = created
             preloadArch = spec.arch
+            preloadHasEspeak = spec.config.model.vits.dataDir.isNotBlank()
             preloadModelDir = canonical
         }
         val tts = preloadTts ?: return null

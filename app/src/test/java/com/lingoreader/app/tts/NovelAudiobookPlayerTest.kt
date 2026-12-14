@@ -201,4 +201,21 @@ class NovelAudiobookPlayerTest {
         assertTrue(NovelAudiobookPlayer.buildPreloadIndexOrder(6, 6).isEmpty())
         assertTrue(NovelAudiobookPlayer.buildPreloadIndexOrder(0, 0).isEmpty())
     }
+
+    @Test
+    fun builtinPiperVoiceRoutingAndLegacyMigration() {
+        val xiaoya = VoiceStudioManager.BUILT_IN_VOICES.first { it.id == "builtin_xiaoya_female" }
+        val chaowen = VoiceStudioManager.BUILT_IN_VOICES.first { it.id == "builtin_chaowen_male" }
+        assertEquals("xiaoya", VoiceStudioManager.resolveBuiltinSubdirName(xiaoya))
+        assertEquals("chaowen", VoiceStudioManager.resolveBuiltinSubdirName(chaowen))
+
+        val customDeepVoice = VoiceProfile(id = "v1", name = "Clone", isBuiltIn = false, pitchHz = 128f)
+        assertEquals("chaowen", VoiceStudioManager.resolveBuiltinSubdirName(customDeepVoice))
+
+        val ids = setOf("builtin_xiaoya_female", "builtin_chaowen_male")
+        assertEquals("builtin_chaowen_male", VoiceStudioManager.migrateLegacyVoiceId("builtin_calm_male", ids))
+        assertEquals("builtin_chaowen_male", VoiceStudioManager.migrateLegacyVoiceId("builtin_yunjian", ids))
+        assertEquals("builtin_xiaoya_female", VoiceStudioManager.migrateLegacyVoiceId("builtin_neural", ids))
+        assertEquals("builtin_chaowen_male", VoiceStudioManager.migrateLegacyVoiceId("builtin_chaowen_male", ids))
+    }
 }

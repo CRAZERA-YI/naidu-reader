@@ -91,7 +91,7 @@ class SettingsRepository(
             defaultSourceLang = prefs[Keys.DEFAULT_SOURCE_LANG] ?: "auto",
             targetLanguage = prefs[Keys.TARGET_LANG] ?: "zh",
             audiobookSpeed = (prefs[Keys.AUDIOBOOK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.5f),
-            activeVoiceId = prefs[Keys.ACTIVE_VOICE_ID] ?: "builtin_neural",
+            activeVoiceId = prefs[Keys.ACTIVE_VOICE_ID] ?: "builtin_xiaoya_female",
             activeOnnxModelId = prefs[Keys.ACTIVE_ONNX_MODEL_ID] ?: "",
             remoteCloneEnabled = prefs[Keys.REMOTE_CLONE_ENABLED] ?: false,
             remoteCloneApiUrl = prefs[Keys.REMOTE_CLONE_API_URL] ?: "https://api.siliconflow.cn/v1",

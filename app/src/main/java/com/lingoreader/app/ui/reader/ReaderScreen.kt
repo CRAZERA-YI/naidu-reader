@@ -205,7 +205,12 @@ fun ReaderScreen(
             val parsed = container.bookRepo.loadParsedBook(loadedBook)
             book = loadedBook
             parsedBook = parsed
-            val targetChapter = if (initialChapterOverride >= 0) initialChapterOverride else loadedBook.currentChapter
+            val activeAb = container.audiobookPlayer.state.value
+            val targetChapter = when {
+                initialChapterOverride >= 0 -> initialChapterOverride
+                activeAb.isActive && activeAb.bookId == bookId -> activeAb.chapterIndex
+                else -> loadedBook.currentChapter
+            }
             val safeChapter = targetChapter.coerceIn(0, (parsed.chapters.size - 1).coerceAtLeast(0))
             currentChapterIndex = safeChapter
             currentScrollRatio = if (initialChapterOverride >= 0) 0f else loadedBook.scrollProgress.coerceIn(0f, 1f)
@@ -301,7 +306,7 @@ fun ReaderScreen(
         }
     }
 
-    // Persist reading progress & stop reader-bound audiobook when leaving reader
+    // Persist reading progress & clear reader-scoped callbacks when leaving reader (keep audiobook alive in background!)
     DisposableEffect(bookId) {
         onDispose {
             val total = parsedBook?.chapters?.size ?: 1
@@ -310,7 +315,6 @@ fun ReaderScreen(
             }
             container.ttsManager.stop()
             container.audiobookPlayer.cancelIdlePreload()
-            container.audiobookPlayer.exitAudiobook()
             container.audiobookPlayer.onRequestNextChapter = null
         }
     }
@@ -459,6 +463,7 @@ fun ReaderScreen(
 
     val effectiveTapTranslate = settings.vocabModuleEnabled && settings.tapToTranslate
     val effectiveHighlightVocab = settings.vocabModuleEnabled && settings.highlightVocab
+    val doubleTapMode = if (!settings.vocabModuleEnabled) "read" else if (settings.tapToTranslate) "lookup" else "none"
 
     // Live-apply reader style & page-turn mode changes to WebView without reloading page
     LaunchedEffect(
@@ -468,6 +473,7 @@ fun ReaderScreen(
         settings.fontFamily,
         settings.horizontalMarginDp,
         effectiveTapTranslate,
+        doubleTapMode,
         settings.pageTurnMode,
         webViewRef
     ) {
@@ -477,7 +483,7 @@ fun ReaderScreen(
             "${gson.toJson(t.bgHex)}, ${gson.toJson(t.textHex)}, ${gson.toJson(t.secondaryHex)}, " +
             "${gson.toJson(t.accentHex)}, ${gson.toJson(t.quoteBgHex)}, " +
             "${settings.fontSizeSp}, ${settings.lineHeight}, ${gson.toJson(settings.fontFamily.cssFamily)}, " +
-            "${settings.horizontalMarginDp}, $effectiveTapTranslate, ${gson.toJson(settings.pageTurnMode.id)});"
+            "${settings.horizontalMarginDp}, $effectiveTapTranslate, ${gson.toJson(settings.pageTurnMode.id)}, ${gson.toJson(doubleTapMode)});"
         wv.evaluateJavascript(js, null)
     }
 
@@ -659,7 +665,7 @@ fun ReaderScreen(
         scope.launch {
             container.bookRepo.updateProgress(bookId, clamped, currentScrollRatio, chapters.size)
         }
-        if (continueAudiobook || audiobookState.isActive) {
+        if (continueAudiobook || (audiobookState.isActive && audiobookState.bookId == bookId)) {
             launchAudiobookForChapter(
                 chIdx = clamped,
                 startFromCurrentPage = false,
@@ -709,14 +715,21 @@ fun ReaderScreen(
     // Live-sync spoken sentence highlight & automatic horizontal page turn into WebView
     LaunchedEffect(
         audiobookState.isActive,
+        audiobookState.bookId,
+        audiobookState.chapterIndex,
         audiobookState.currentSentenceIndex,
         audiobookState.currentSentenceText,
+        currentChapterIndex,
         loadedChapterKey,
         webViewRef
     ) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (loadedChapterKey.isEmpty()) return@LaunchedEffect
-        if (audiobookState.isActive && audiobookState.currentSentenceText.isNotBlank()) {
+        if (audiobookState.isActive &&
+            audiobookState.bookId == bookId &&
+            audiobookState.chapterIndex == currentChapterIndex &&
+            audiobookState.currentSentenceText.isNotBlank()
+        ) {
             val sentJson = gson.toJson(audiobookState.currentSentenceText)
             wv.evaluateJavascript(
                 "window.highlightTtsSentence && window.highlightTtsSentence($sentJson, ${audiobookState.currentSentenceIndex});",
@@ -832,7 +845,11 @@ fun ReaderScreen(
                                             "window.setAudiobookBottomInset && window.setAudiobookBottomInset($insetPx);",
                                             null
                                         )
-                                        if (audiobookState.isActive && audiobookState.currentSentenceText.isNotBlank()) {
+                                        if (audiobookState.isActive &&
+                                            audiobookState.bookId == bookId &&
+                                            audiobookState.chapterIndex == currentChapterIndex &&
+                                            audiobookState.currentSentenceText.isNotBlank()
+                                        ) {
                                             val sJson = gson.toJson(audiobookState.currentSentenceText)
                                             view.evaluateJavascript(
                                                 "window.highlightTtsSentence && window.highlightTtsSentence($sJson, ${audiobookState.currentSentenceIndex});",
@@ -909,6 +926,36 @@ fun ReaderScreen(
                                                 scope.launch { snackbarHostState.showSnackbar("已经是第一页了") }
                                             }
                                         }
+                                    },
+                                    onSentenceDoubleTappedCb = { tappedSentence, charOffset, totalChars ->
+                                        post {
+                                            val chapters = parsedBook?.chapters ?: return@post
+                                            val ch = chapters.getOrNull(currentChapterIndex) ?: return@post
+                                            isAutoTurning = false
+                                            showChrome = false
+                                            showQuickThemeBar = false
+                                            popupState = null
+                                            val sentences = NovelAudiobookPlayer.extractChapterSentences(ch.htmlContent)
+                                            val matchedIdx = NovelAudiobookPlayer.findSentenceIndexForPageAnchor(
+                                                sentences = sentences,
+                                                snippet = tappedSentence,
+                                                charOffset = charOffset,
+                                                totalChars = totalChars,
+                                                fallbackRatio = currentScrollRatio
+                                            )
+                                            container.audiobookPlayer.startOrLoadChapter(
+                                                bookId = bookId,
+                                                bookTitle = book?.title.orEmpty(),
+                                                bookLanguage = effectiveBookLang.code,
+                                                chapterIndex = ch.index,
+                                                chapterTitle = ch.title,
+                                                chapterHtml = ch.htmlContent,
+                                                startSentenceIndex = matchedIdx,
+                                                autoPlay = true,
+                                                expandPanel = false,
+                                                nextChapterHtml = chapters.getOrNull(currentChapterIndex + 1)?.htmlContent
+                                            )
+                                        }
                                     }
                                 ),
                                 "LingoBridge"
@@ -937,7 +984,8 @@ fun ReaderScreen(
                                 initialPageRatio = pendingRestoreScroll,
                                 duePhrases = gradedHighlightSets.duePhrases,
                                 learningPhrases = gradedHighlightSets.learningPhrases,
-                                bookLanguage = effectiveBookLang.code
+                                bookLanguage = effectiveBookLang.code,
+                                doubleTapMode = doubleTapMode
                             )
                             pendingRestoreScroll = 0f
                             wv.loadDataWithBaseURL(

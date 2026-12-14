@@ -624,10 +624,10 @@ fun FanqieExpandedAudiobookPanel(
                     val extraModels = installedModels.filter { !it.isBundled }
                     val isBundledSelected = !isSystemMode && (
                         activeOnnxModelId.isBlank() ||
-                            activeOnnxModelId == VoiceStudioManager.BUILTIN_KOKORO_MODEL_ID ||
+                            activeOnnxModelId == VoiceStudioManager.BUILTIN_FAST_ZH_MODEL_ID ||
                             extraModels.none { it.id == activeOnnxModelId }
                         )
-                    // 1-tap Engine Speed Mode Strip (Built-in Kokoro XNNPACK / Installed Fast Engines / System 0ms)
+                    // 1-tap Engine Speed Mode Strip (Built-in 小雅/超文 / Installed Fast Engines / System 0ms)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier
@@ -638,8 +638,8 @@ fun FanqieExpandedAudiobookPanel(
                         ) {
                             FilterChip(
                                 selected = isBundledSelected,
-                                onClick = { onSelectEngineModel(VoiceStudioManager.BUILTIN_KOKORO_MODEL_ID) },
-                                label = { Text("高清 AI · 内置", fontSize = 11.sp) }
+                                onClick = { onSelectEngineModel(VoiceStudioManager.BUILTIN_FAST_ZH_MODEL_ID) },
+                                label = { Text("极速 AI · 内置", fontSize = 11.sp) }
                             )
                             extraModels.forEach { m ->
                                 val selected = !isSystemMode && activeOnnxModelId == m.id
@@ -662,7 +662,7 @@ fun FanqieExpandedAudiobookPanel(
                                     border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline)
                                 ) {
                                     Text(
-                                        text = "+ 13MB 极速引擎",
+                                        text = "+ 更多音色包",
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
@@ -791,4 +791,122 @@ private fun formatCountdown(totalSec: Int): String {
     val m = s / 60
     val rem = s % 60
     return "%02d:%02d".format(m, rem)
+}
+
+/**
+ * Compact persistent audiobook control bar displayed above main bottom navigation
+ * when user leaves ReaderScreen while listening.
+ */
+@Composable
+fun GlobalAudiobookMiniBar(
+    state: AudiobookUiState,
+    activeVoice: VoiceProfile,
+    onOpenReader: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNextSentence: () -> Unit,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenReader),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (state.isSynthesizing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 1.8.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(
+                                Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.width(8.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = "${state.bookTitle.ifBlank { "正在听书" }} · ${activeVoice.name.substringBefore(" ·")}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (state.preloadedAheadCount > 0) {
+                            Text(
+                                text = "已预载${state.preloadedAheadCount}句",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Text(
+                        text = state.currentSentenceText.ifBlank { state.chapterTitle.ifBlank { "准备朗读..." } },
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                IconButton(onClick = onTogglePlay, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (state.isPlaying) "暂停" else "播放",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(onClick = onNextSentence, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "下一句",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(onClick = onExit, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "退出听书",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
 }

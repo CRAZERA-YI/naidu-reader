@@ -348,7 +348,7 @@ fun VoiceStudioScreen(
                                 )
                                 val engineLabel = when {
                                     settings.remoteCloneEnabled -> "远端零样本克隆接口"
-                                    activeModel?.isBundled == true -> "内置高清中文三音色 · 流式加速"
+                                    activeModel?.isBundled == true -> "内置极速双音色 (小雅/超文) · 22kHz"
                                     activeModel != null -> "离线引擎 · ${activeModel.name.take(18)}"
                                     settings.activeOnnxModelId == VoiceStudioManager.SYSTEM_LIGHT_ENGINE_ID -> "系统零延迟语音引擎"
                                     else -> "正在初始化内置中文三音色引擎..."

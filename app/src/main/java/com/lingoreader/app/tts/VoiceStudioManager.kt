@@ -119,54 +119,59 @@ class VoiceStudioManager(
     private val builtinExtractMutex = Mutex()
 
     companion object {
+        const val BUILTIN_FAST_ZH_MODEL_ID = "builtin_piper_zh_fast"
         const val BUILTIN_KOKORO_MODEL_ID = "builtin_kokoro_studio"
         const val SYSTEM_LIGHT_ENGINE_ID = "__SYSTEM_LIGHT__"
-        private const val BUILTIN_READY_MARKER = ".ready_v136"
+        private const val BUILTIN_READY_MARKER = ".ready_v150_piper"
 
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36"
 
         /**
-         * 3 lightweight curated Chinese default voices baked cleanly into the built-in 24kHz Kokoro-82M pack.
+         * 2 ultra-fast lightweight built-in Chinese voices (小雅 Female + 超文 Male, ~13MB INT8 Piper).
          */
         val BUILT_IN_VOICES = listOf(
             VoiceProfile(
-                id = "builtin_neural",
-                name = "晓晓 · 温婉女声",
-                subtitle = "默认内置 · 柔和自然，长篇小说与文学首选",
+                id = "builtin_xiaoya_female",
+                name = "小雅 · 清亮女声",
+                subtitle = "默认内置 · 极速轻量女声，流畅清晰零卡顿",
                 isBuiltIn = true,
                 language = "zh",
-                pitchHz = 210f,
+                pitchHz = 212f,
                 pitchMultiplier = 1.0f,
                 kokoroSpeakerId = 0,
                 kokoroV10Sid = 47,
                 kokoroV11Sid = 3
             ),
             VoiceProfile(
-                id = "builtin_calm_male",
-                name = "云希 · 少年男主",
-                subtitle = "默认内置 · 清朗富有感染力，都市玄幻网文推荐",
+                id = "builtin_chaowen_male",
+                name = "超文 · 温润男声",
+                subtitle = "默认内置 · 极速轻量男声，自然沉稳适合长篇小说",
                 isBuiltIn = true,
                 language = "zh",
-                pitchHz = 135f,
+                pitchHz = 132f,
                 pitchMultiplier = 1.0f,
                 kokoroSpeakerId = 1,
                 kokoroV10Sid = 50,
                 kokoroV11Sid = 59
-            ),
-            VoiceProfile(
-                id = "builtin_yunjian",
-                name = "云健 · 悬疑磁性男声",
-                subtitle = "默认内置 · 低沉浑厚，适合悬疑历史与硬核科幻",
-                isBuiltIn = true,
-                language = "zh",
-                pitchHz = 118f,
-                pitchMultiplier = 1.0f,
-                kokoroSpeakerId = 2,
-                kokoroV10Sid = 49,
-                kokoroV11Sid = 60
             )
         )
+
+        fun resolveBuiltinSubdirName(voice: VoiceProfile): String {
+            return if (voice.id == "builtin_chaowen_male" || (!voice.isBuiltIn && voice.pitchHz < 165f)) {
+                "chaowen"
+            } else {
+                "xiaoya"
+            }
+        }
+
+        fun migrateLegacyVoiceId(savedVoiceId: String, availableVoiceIds: Set<String>): String {
+            if (savedVoiceId in availableVoiceIds) return savedVoiceId
+            if (savedVoiceId in setOf("builtin_calm_male", "builtin_yunjian", "builtin_yunyang")) {
+                return "builtin_chaowen_male"
+            }
+            return "builtin_xiaoya_female"
+        }
 
         /**
          * Extra voices dynamically unlocked when user downloads an extended multilingual/English pack on demand.
@@ -302,24 +307,6 @@ class VoiceStudioManager(
 
         val OFFICIAL_MODEL_CATALOG = listOf(
             CatalogOnnxModel(
-                id = "piper_zh_xiaoya_int8",
-                title = "极速中文女声 · 小雅 (13MB 极速版)",
-                description = "轻量 INT8 量化中文女声，推理速度提升 2.5 倍以上，手机长篇听书零卡顿",
-                sizeLabel = "~13.4 MB",
-                archiveFileName = "vits-piper-zh_CN-xiao_ya-medium-int8.tar.bz2",
-                supportsZeroShotCloning = false,
-                badge = "极速 13MB · 女声"
-            ),
-            CatalogOnnxModel(
-                id = "piper_zh_chaowen_int8",
-                title = "极速中文男声 · 超文 (13MB 极速版)",
-                description = "轻量 INT8 量化中文男声，低占用高流畅度，老机型与高倍速首选",
-                sizeLabel = "~13.4 MB",
-                archiveFileName = "vits-piper-zh_CN-chaowen-medium-int8.tar.bz2",
-                supportsZeroShotCloning = false,
-                badge = "极速 13MB · 男声"
-            ),
-            CatalogOnnxModel(
                 id = "matcha_zh_baker",
                 title = "Matcha 10倍超极速女声 (22kHz 流匹配)",
                 description = "Flow-Matching 超快架构（含 3.7MB HiFiGAN 声码器），比 Kokoro 快 10 倍，长篇听书零卡顿",
@@ -419,49 +406,42 @@ class VoiceStudioManager(
     }
 
     /**
-     * Unpacks the bundled 3-speaker 24kHz Kokoro v1.1-zh Studio neural model from APK assets once
-     * (`model.int8.onnx.p0` + `.p1` + `voices.bin` + lexicon + FSTs). Subsequent calls take 0ms.
+     * Unpacks the bundled fast lightweight Chinese dual-voice models (小雅 + 超文 INT8 Piper)
+     * from APK assets once into separate `xiaoya/` and `chaowen/` folders sharing lexicons/FSTs.
      */
     suspend fun ensureBuiltinStudioModelReady(): File? = withContext(Dispatchers.IO) {
         builtinExtractMutex.withLock {
-            val destDir = File(modelsDir, BUILTIN_KOKORO_MODEL_ID)
+            // Reclaim legacy heavy ~100MB unpacked Kokoro directory on upgrading devices
+            val legacyKokoroDir = File(modelsDir, BUILTIN_KOKORO_MODEL_ID)
+            if (legacyKokoroDir.exists()) {
+                runCatching { legacyKokoroDir.deleteRecursively() }
+            }
+
+            val destDir = File(modelsDir, BUILTIN_FAST_ZH_MODEL_ID)
+            val xiaoyaDir = File(destDir, "xiaoya")
+            val chaowenDir = File(destDir, "chaowen")
             val marker = File(destDir, BUILTIN_READY_MARKER)
-            val onnxOut = File(destDir, "model.int8.onnx")
-            val voicesOut = File(destDir, "voices.bin")
-            if (marker.exists() && onnxOut.length() > 80_000_000L && voicesOut.length() > 1_000_000L) {
+            val xyOnnx = File(xiaoyaDir, "zh_CN-xiao_ya-medium.int8.onnx")
+            val cwOnnx = File(chaowenDir, "zh_CN-chaowen-medium.int8.onnx")
+            if (marker.exists() && xyOnnx.length() > 10_000_000L && cwOnnx.length() > 10_000_000L) {
                 return@withLock destDir
             }
 
             runCatching {
-                val assetEntries = context.assets.list("builtin_kokoro").orEmpty().toSet()
-                if ("model.int8.onnx.p0" !in assetEntries || "voices.bin" !in assetEntries) {
+                val assetEntries = context.assets.list("builtin_piper_zh").orEmpty().toSet()
+                if ("zh_CN-xiao_ya-medium.int8.onnx" !in assetEntries ||
+                    "zh_CN-chaowen-medium.int8.onnx" !in assetEntries
+                ) {
                     return@withLock null
                 }
 
                 if (destDir.exists()) destDir.deleteRecursively()
-                destDir.mkdirs()
+                xiaoyaDir.mkdirs()
+                chaowenDir.mkdirs()
 
                 val buf = ByteArray(65536)
-                // Reassemble split ONNX weights (.p0 + .p1) cleanly with 0 extra memory
-                FileOutputStream(onnxOut).use { out ->
-                    for (partName in listOf("model.int8.onnx.p0", "model.int8.onnx.p1")) {
-                        if (partName in assetEntries) {
-                            context.assets.open("builtin_kokoro/$partName").use { input ->
-                                while (true) {
-                                    val n = input.read(buf)
-                                    if (n <= 0) break
-                                    out.write(buf, 0, n)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Copy companion lexicons, voices.bin, tokens.txt, and text-normalizer FSTs
-                for (entryName in assetEntries) {
-                    if (entryName.startsWith("model.int8.onnx.")) continue
-                    val outFile = File(destDir, entryName)
-                    context.assets.open("builtin_kokoro/$entryName").use { input ->
+                fun copyAsset(entryName: String, outFile: File) {
+                    context.assets.open("builtin_piper_zh/$entryName").use { input ->
                         FileOutputStream(outFile).use { out ->
                             while (true) {
                                 val n = input.read(buf)
@@ -470,6 +450,15 @@ class VoiceStudioManager(
                             }
                         }
                     }
+                }
+
+                copyAsset("zh_CN-xiao_ya-medium.int8.onnx", xyOnnx)
+                copyAsset("zh_CN-chaowen-medium.int8.onnx", cwOnnx)
+
+                val sharedFiles = assetEntries.filter { !it.endsWith(".onnx", ignoreCase = true) }
+                for (entryName in sharedFiles) {
+                    copyAsset(entryName, File(xiaoyaDir, entryName))
+                    copyAsset(entryName, File(chaowenDir, entryName))
                 }
 
                 marker.writeText("ok", Charsets.UTF_8)
@@ -481,6 +470,14 @@ class VoiceStudioManager(
         }
     }
 
+    fun resolveModelDirForVoice(model: InstalledOnnxModel, voice: VoiceProfile): File {
+        return if (model.id == BUILTIN_FAST_ZH_MODEL_ID) {
+            File(model.dirPath, resolveBuiltinSubdirName(voice))
+        } else {
+            File(model.dirPath)
+        }
+    }
+
     fun findVoiceById(id: String): VoiceProfile {
         return _voices.value.firstOrNull { it.id == id } ?: BUILT_IN_VOICES.first()
     }
@@ -489,10 +486,10 @@ class VoiceStudioManager(
         if (id == SYSTEM_LIGHT_ENGINE_ID) return null
         val list = _installedModels.value
         if (id.isBlank()) {
-            return list.firstOrNull { it.id == BUILTIN_KOKORO_MODEL_ID } ?: list.firstOrNull()
+            return list.firstOrNull { it.id == BUILTIN_FAST_ZH_MODEL_ID } ?: list.firstOrNull()
         }
         return list.firstOrNull { it.id == id }
-            ?: list.firstOrNull { it.id == BUILTIN_KOKORO_MODEL_ID }
+            ?: list.firstOrNull { it.id == BUILTIN_FAST_ZH_MODEL_ID }
             ?: list.firstOrNull()
     }
 
@@ -536,19 +533,20 @@ class VoiceStudioManager(
     suspend fun scanInstalledOnnxModels() = withContext(Dispatchers.IO) {
         val detected = ArrayList<InstalledOnnxModel>()
         modelsDir.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
-            val spec = SherpaOnnxEngine.inspectAndBuildConfig(dir) ?: return@forEach
-            val isBundled = dir.name == BUILTIN_KOKORO_MODEL_ID
+            val isBundled = dir.name == BUILTIN_FAST_ZH_MODEL_ID
+            val inspectTarget = if (isBundled) File(dir, "xiaoya") else dir
+            val spec = SherpaOnnxEngine.inspectAndBuildConfig(inspectTarget) ?: return@forEach
             val catalogMatch = OFFICIAL_MODEL_CATALOG.firstOrNull { it.id == dir.name }
             val size = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             detected.add(
                 InstalledOnnxModel(
                     id = dir.name,
                     name = when {
-                        isBundled -> "Kokoro-82M 内置高清中文三音色 (24kHz)"
+                        isBundled -> "极速轻量中文双音色 (小雅/超文)"
                         catalogMatch != null -> catalogMatch.title
                         else -> readCustomModelTitle(dir)
                     },
-                    archLabel = spec.arch.label,
+                    archLabel = if (isBundled) "VITS-Piper INT8 (22kHz · 极速)" else spec.arch.label,
                     supportsZeroShotCloning = spec.arch.supportsZeroShotCloning,
                     dirPath = dir.absolutePath,
                     sizeBytes = size,
@@ -563,14 +561,18 @@ class VoiceStudioManager(
         _installedModels.value = sortedDetected
         rebuildVoicesState(modelsOverride = sortedDetected)
 
-        // Default to the bundled 24kHz Kokoro-82M engine unless user explicitly chose another model or SYSTEM_LIGHT_ENGINE_ID
         val curSettings = settingsRepo.getSettingsOnce()
-        if (curSettings.activeOnnxModelId.isBlank() && sortedDetected.isNotEmpty()) {
+        val needsModelMigration = curSettings.activeOnnxModelId.isBlank() ||
+            curSettings.activeOnnxModelId == BUILTIN_KOKORO_MODEL_ID ||
+            (curSettings.activeOnnxModelId != SYSTEM_LIGHT_ENGINE_ID &&
+                sortedDetected.none { it.id == curSettings.activeOnnxModelId })
+        if (needsModelMigration && sortedDetected.isNotEmpty()) {
             val preferred = sortedDetected.firstOrNull { it.isBundled } ?: sortedDetected.first()
             settingsRepo.updateActiveOnnxModelId(preferred.id)
         }
-        if (_voices.value.none { it.id == curSettings.activeVoiceId }) {
-            settingsRepo.updateActiveVoiceId(BUILT_IN_VOICES.first().id)
+        val validVoiceIds = _voices.value.map { it.id }.toSet()
+        if (curSettings.activeVoiceId !in validVoiceIds) {
+            settingsRepo.updateActiveVoiceId(migrateLegacyVoiceId(curSettings.activeVoiceId, validVoiceIds))
         }
     }
 
@@ -1077,13 +1079,13 @@ class VoiceStudioManager(
     }
 
     suspend fun deleteInstalledModel(modelId: String) = withContext(Dispatchers.IO) {
-        if (modelId == BUILTIN_KOKORO_MODEL_ID) return@withContext
+        if (modelId == BUILTIN_FAST_ZH_MODEL_ID) return@withContext
         sherpaEngine.release()
         File(modelsDir, modelId).deleteRecursively()
         scanInstalledOnnxModels()
         val cur = settingsRepo.getSettingsOnce()
         if (cur.activeOnnxModelId == modelId) {
-            val nextId = _installedModels.value.firstOrNull()?.id ?: BUILTIN_KOKORO_MODEL_ID
+            val nextId = _installedModels.value.firstOrNull()?.id ?: BUILTIN_FAST_ZH_MODEL_ID
             settingsRepo.updateActiveOnnxModelId(nextId)
         }
     }

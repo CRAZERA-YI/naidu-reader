@@ -171,7 +171,7 @@ fun SettingsScreen(
                         subtitle = if (settings.vocabModuleEnabled) {
                             "开启中：显示单词本、双击查词与生词划线"
                         } else {
-                            "已关闭：作为纯净通用阅读器（原有生词保留）"
+                            "已关闭：纯净通用阅读器（双击正文句子直接开始听书，原有生词保留）"
                         },
                         checked = settings.vocabModuleEnabled,
                         onCheckedChange = { enabled ->

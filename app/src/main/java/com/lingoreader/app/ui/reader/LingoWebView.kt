@@ -144,7 +144,8 @@ class ReaderJsBridge(
     private val onSelectionClearedCb: () -> Unit,
     private val onPageChangedCb: (currentPage: Int, totalPages: Int) -> Unit,
     private val onRequestNextChapterCb: () -> Unit,
-    private val onRequestPrevChapterCb: () -> Unit
+    private val onRequestPrevChapterCb: () -> Unit,
+    private val onSentenceDoubleTappedCb: (sentence: String, charOffset: Int, totalChars: Int) -> Unit = { _, _, _ -> }
 ) {
     @JavascriptInterface
     fun onWordTapped(word: String, sentence: String) {
@@ -179,5 +180,10 @@ class ReaderJsBridge(
     @JavascriptInterface
     fun onRequestPrevChapter() {
         onRequestPrevChapterCb()
+    }
+
+    @JavascriptInterface
+    fun onSentenceDoubleTapped(sentence: String, charOffset: Int, totalChars: Int) {
+        onSentenceDoubleTappedCb(sentence, charOffset, totalChars)
     }
 }

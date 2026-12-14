@@ -20,14 +20,19 @@ object ReaderHtmlBuilder {
         initialPageRatio: Float,
         duePhrases: List<String> = emptyList(),
         learningPhrases: List<String> = emptyList(),
-        bookLanguage: String = "en"
+        bookLanguage: String = "en",
+        doubleTapMode: String = if (!settings.vocabModuleEnabled) "read" else if (settings.tapToTranslate) "lookup" else "none"
     ): String {
         val theme = settings.readerTheme
         val dueJson = gson.toJson(dueWords.take(4000))
         val learningJson = gson.toJson(learningWords.take(4000))
         val duePhrasesJson = gson.toJson(duePhrases.take(500))
         val learningPhrasesJson = gson.toJson(learningPhrases.take(500))
-        val tapEnabled = settings.tapToTranslate
+        val effectiveDoubleTapMode = when (doubleTapMode) {
+            "read", "lookup", "none" -> doubleTapMode
+            else -> "none"
+        }
+        val tapEnabled = effectiveDoubleTapMode != "none"
         val highlightEnabled = settings.highlightVocab
         val turnMode = settings.pageTurnMode.id
         val safeLang = bookLanguage.lowercase().replace(Regex("[^a-z\\-]"), "").ifBlank { "en" }
@@ -324,6 +329,7 @@ $chapterBodyHtml
 <script>
 (function() {
   window.__lingoTapEnabled = $tapEnabled;
+  window.__lingoDoubleTapMode = '$effectiveDoubleTapMode';
   window.__lingoHighlightEnabled = $highlightEnabled;
   window.__lingoDueWords = new Set($dueJson);
   window.__lingoLearningWords = new Set($learningJson);
@@ -855,6 +861,58 @@ $chapterBodyHtml
     };
   }
 
+  function findSentenceAtPoint(x, y) {
+    var range = getCaretRange(x, y);
+    if (!range || !range.startContainer || range.startContainer.nodeType !== 3) {
+      return null;
+    }
+    var textNode = range.startContainer;
+    if (textNode.parentNode && (textNode.parentNode.tagName === 'RT' || textNode.parentNode.tagName === 'RP')) {
+      return null;
+    }
+    var raw = textNode.nodeValue || '';
+    if (!raw.trim()) return null;
+    var offset = range.startOffset;
+    if (offset >= raw.length && offset > 0) offset = raw.length - 1;
+    var charRange = document.createRange();
+    charRange.setStart(textNode, offset);
+    charRange.setEnd(textNode, Math.min(raw.length, offset + 1));
+    var rect = charRange.getBoundingClientRect();
+    var padX = 24, padY = 18;
+    if (x < rect.left - padX || x > rect.right + padX || y < rect.top - padY || y > rect.bottom + padY) {
+      return null;
+    }
+
+    var index = buildReadableLinearIndex();
+    var total = index.fullNorm.length;
+    if (!total) return null;
+    var co = resolveCharOffset(index, textNode, offset);
+    if (co < 0) return null;
+
+    var fullNorm = index.fullNorm;
+    var sStart = co;
+    while (sStart > 0 && !/[.!?。！？\n]/.test(fullNorm.charAt(sStart - 1))) {
+      sStart--;
+    }
+    while (sStart < co && /[\s"'”’」』）)]/.test(fullNorm.charAt(sStart))) {
+      sStart++;
+    }
+    var sEnd = co + 1;
+    while (sEnd < fullNorm.length && !/[.!?。！？\n]/.test(fullNorm.charAt(sEnd - 1))) {
+      sEnd++;
+    }
+    var sentence = fullNorm.slice(sStart, sEnd).trim();
+    if (sentence.length < 2) {
+      sentence = fullNorm.slice(co, co + 48).trim();
+    }
+    if (!sentence) return null;
+    return {
+      sentence: sentence,
+      charOffset: sStart,
+      totalChars: total
+    };
+  }
+
   // ---- Gesture Engine: Smooth Swipe + Single-Tap Page/Menu + Double-Tap Word Lookup ----
 
   var touchStartX = 0, touchStartY = 0, touchStartTime = 0;
@@ -1052,11 +1110,24 @@ $chapterBodyHtml
     var distSq = (tapX - lastTapX) * (tapX - lastTapX) + (tapY - lastTapY) * (tapY - lastTapY);
 
     if (now - lastTapTime < 280 && distSq < 44 * 44) {
-      // ---- DOUBLE TAP DETECTED: Look up word! ----
+      // ---- DOUBLE TAP DETECTED ----
       cancelPendingSingleTap();
       lastTapTime = 0;
 
-      if (window.__lingoTapEnabled) {
+      if (window.__lingoDoubleTapMode === 'read') {
+        var sentHit = findSentenceAtPoint(tapX, tapY);
+        if (sentHit) {
+          e.preventDefault();
+          setTimeout(function() {
+            var s = window.getSelection();
+            if (s && !s.isCollapsed) s.removeAllRanges();
+          }, 25);
+          if (window.LingoBridge && window.LingoBridge.onSentenceDoubleTapped) {
+            window.LingoBridge.onSentenceDoubleTapped(sentHit.sentence, sentHit.charOffset, sentHit.totalChars);
+          }
+          return;
+        }
+      } else if (window.__lingoDoubleTapMode === 'lookup') {
         var hit = findWordAtPoint(tapX, tapY);
         if (hit) {
           e.preventDefault();
@@ -1077,18 +1148,20 @@ $chapterBodyHtml
       return;
     }
 
-    // First tap: if blank/margin area (no word under finger), act IMMEDIATELY in 0ms!
-    // Only wait briefly (175ms) when finger directly hit an English word (for possible double-tap lookup).
+    // First tap: if blank/margin area (no word/sentence under finger), act IMMEDIATELY in 0ms!
+    // Only wait briefly (175ms) when finger directly hit text in an active double-tap mode.
     lastTapTime = now;
     lastTapX = tapX;
     lastTapY = tapY;
 
-    if (window.__lingoPopupOpen || tapY < 34 || !window.__lingoTapEnabled) {
+    if (window.__lingoPopupOpen || tapY < 34 || window.__lingoDoubleTapMode === 'none') {
       handleSingleTapAction(tapX, tapY);
       lastTapTime = 0;
     } else {
-      var probeWord = findWordAtPoint(tapX, tapY);
-      if (!probeWord) {
+      var probeHit = window.__lingoDoubleTapMode === 'read'
+        ? findSentenceAtPoint(tapX, tapY)
+        : findWordAtPoint(tapX, tapY);
+      if (!probeHit) {
         handleSingleTapAction(tapX, tapY);
         lastTapTime = 0;
       } else {
@@ -1109,9 +1182,9 @@ $chapterBodyHtml
     }
   }, { passive: true });
 
-  // Prevent browser default dblclick zoom/text-highlight flicker when double-tap word lookup is enabled
+  // Prevent browser default dblclick zoom/text-highlight flicker when double-tap gesture is active
   document.addEventListener('dblclick', function(e) {
-    if (window.__lingoTapEnabled) {
+    if (window.__lingoDoubleTapMode !== 'none') {
       e.preventDefault();
     }
   }, false);
@@ -1156,7 +1229,7 @@ $chapterBodyHtml
 
   // ---- Live Style / Mode Updates without Reload ----
 
-  window.applyStyle = function(bg, fg, muted, accent, quoteBg, fontSize, lineHeight, fontFamily, hMargin, tapEnabled, pageTurnMode) {
+  window.applyStyle = function(bg, fg, muted, accent, quoteBg, fontSize, lineHeight, fontFamily, hMargin, tapEnabled, pageTurnMode, doubleTapMode) {
     var prevRatio = totalPages <= 1 ? 0 : currentPage / (totalPages - 1);
     var root = document.documentElement.style;
     root.setProperty('--bg', bg);
@@ -1169,7 +1242,8 @@ $chapterBodyHtml
     root.setProperty('--font-family', fontFamily);
     root.setProperty('--h-margin', hMargin + 'px');
     currentMarginPx = hMargin;
-    window.__lingoTapEnabled = tapEnabled;
+    window.__lingoDoubleTapMode = doubleTapMode || (tapEnabled ? 'lookup' : 'none');
+    window.__lingoTapEnabled = (window.__lingoDoubleTapMode !== 'none');
     if (pageTurnMode) window.__lingoPageTurnMode = pageTurnMode;
     requestAnimationFrame(function() {
       relayoutPages(prevRatio);

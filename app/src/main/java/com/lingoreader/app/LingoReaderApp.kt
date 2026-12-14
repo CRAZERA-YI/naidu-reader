@@ -37,7 +37,32 @@ class AppContainer(private val appContext: Context) {
     val sherpaEngine = SherpaOnnxEngine(appContext)
     val voiceStudio = VoiceStudioManager(appContext, settingsRepo, sherpaEngine, applicationScope)
     val micRecorder = MicVoiceRecorder(applicationScope)
-    val audiobookPlayer = NovelAudiobookPlayer(appContext, settingsRepo, voiceStudio, sherpaEngine, applicationScope)
+    val audiobookPlayer = NovelAudiobookPlayer(appContext, settingsRepo, voiceStudio, sherpaEngine, applicationScope).apply {
+        onBackgroundNextChapter = { bookId, nextChIdx ->
+            val book = runCatching { bookRepo.getBookById(bookId) }.getOrNull()
+            val parsed = book?.let { runCatching { bookRepo.loadParsedBook(it) }.getOrNull() }
+            if (book != null && parsed != null && nextChIdx in parsed.chapters.indices) {
+                val nextCh = parsed.chapters[nextChIdx]
+                val bookLang = book.language.takeIf { it.isNotBlank() && it != "auto" }
+                    ?: settingsRepo.settingsFlow.value.defaultSourceLang.ifBlank { "en" }
+                runCatching { bookRepo.updateProgress(bookId, nextChIdx, 0f, parsed.chapters.size) }
+                startOrLoadChapter(
+                    bookId = bookId,
+                    bookTitle = book.title,
+                    bookLanguage = bookLang,
+                    chapterIndex = nextCh.index,
+                    chapterTitle = nextCh.title,
+                    chapterHtml = nextCh.htmlContent,
+                    startSentenceIndex = 0,
+                    autoPlay = true,
+                    expandPanel = false,
+                    nextChapterHtml = parsed.chapters.getOrNull(nextChIdx + 1)?.htmlContent
+                )
+            } else {
+                pause()
+            }
+        }
+    }
 
     // Registered by ReaderScreen while active to intercept hardware Volume Up/Down for page turning
     @Volatile
