@@ -1,7 +1,9 @@
 package com.lingoreader.app.ui.settings
 
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -76,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -99,6 +102,19 @@ fun SettingsScreen(
     val settings by container.settingsRepo.settingsFlow.collectAsState()
     val dictPacks by container.dictPackManager.packs.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val appVersionName = remember(context) {
+        runCatching {
+            val pm = context.packageManager
+            val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, 0)
+            }
+            pInfo.versionName?.takeIf { it.isNotBlank() } ?: "1.5.1"
+        }.getOrDefault("1.5.1")
+    }
 
     var dictWordCount by remember { mutableIntStateOf(container.offlineDictionary.getWordCount()) }
 
@@ -363,7 +379,7 @@ fun SettingsScreen(
 
                     SlimNavRow(
                         title = "操作说明与关于奶读",
-                        valueText = "v1.3.7",
+                        valueText = "v$appVersionName",
                         onClick = { showGuideDialog = true }
                     )
                 }
@@ -894,15 +910,17 @@ fun SettingsScreen(
     if (showGuideDialog) {
         AlertDialog(
             onDismissRequest = { showGuideDialog = false },
-            title = { Text("奶读 NaiDu · v1.3.7", style = MaterialTheme.typography.titleLarge) },
+            title = { Text("奶读 NaiDu · v$appVersionName", style = MaterialTheme.typography.titleLarge) },
             text = {
-                Text(
-                    text = "• 三列书架与子书架：支持自定义创建子书架分组，长按书籍或右上角批量勾选即可移入分组，支持 8 种排序。\n" +
-                        "• 双形态切换：书架顶栏「学习/纯读」或设置首项可一键隐藏/恢复单词本模块。\n" +
-                        "• 小说翻页与听书：单击左右翻页、中间呼出菜单，内置番茄式逐句高亮 AI 听书。\n" +
-                        "• 音色工坊：支持麦克风 6~15 秒声音克隆、导入本地 .onnx 模型及远端克隆接口。",
-                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 19.sp)
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = "• 三列书架与快速目录：支持自定义创建子书架与 8 种排序；章节目录右侧支持滑轨快速拖拽及一键「定位当前」。\n" +
+                            "• 双形态切换：书架顶栏「学习/纯读」或设置首项可一键隐藏/恢复单词本；纯净模式下双击正文任意句子直接开始 AI 听书。\n" +
+                            "• 极速离线 AI 听书：默认内置小雅 / 超文双音色与双工全时预加载，支持跨页长句自动翻页、听书时自由回看前文不强跳（可一键「回到朗读处」）及退出阅读页后台跨章续播。\n" +
+                            "• 十语种查词与音色工坊：按需下载多语离线词包与 SM-2 记忆复习；音色工坊支持麦克风 6~15 秒声音克隆、导入本地 .onnx 模型及远端克隆接口。",
+                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 19.sp)
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = { showGuideDialog = false }) { Text("关闭") }
