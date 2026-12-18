@@ -218,4 +218,12 @@ class NovelAudiobookPlayerTest {
         assertEquals("builtin_xiaoya_female", VoiceStudioManager.migrateLegacyVoiceId("builtin_neural", ids))
         assertEquals("builtin_chaowen_male", VoiceStudioManager.migrateLegacyVoiceId("builtin_chaowen_male", ids))
     }
+
+    @Test
+    fun extractChapterSegmentsDecodesNumericEntitiesAndIdeographicSpaces() {
+        val html = "<p>&#8220;\u3000他轻轻推开木门&#x201D;，走进屋里。</p>"
+        val segments = NovelAudiobookPlayer.extractChapterSegments(html)
+        assertEquals(1, segments.size)
+        assertEquals("“ 他轻轻推开木门”，走进屋里。", segments[0].text)
+    }
 }

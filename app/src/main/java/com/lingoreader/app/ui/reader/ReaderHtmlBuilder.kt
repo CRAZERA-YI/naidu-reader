@@ -355,6 +355,51 @@ $chapterBodyHtml
   var currentMarginPx = ${settings.horizontalMarginDp};
   var extraBottomInsetPx = 0;
 
+  var ttsFollowActive = true;
+  var ttsSpokenStartPage = -1;
+  var ttsSpokenEndPage = -1;
+  var ttsHighlightToken = 0;
+  var ttsMidPageTimers = [];
+  var lastTtsSentenceIndex = -1;
+  var pageExplicitlyPositioned = false;
+
+  function clearTtsMidPageTimers() {
+    for (var i = 0; i < ttsMidPageTimers.length; i++) {
+      clearTimeout(ttsMidPageTimers[i]);
+    }
+    ttsMidPageTimers = [];
+  }
+
+  function setTtsFollowInternal(following) {
+    var next = !!following;
+    var changed = (ttsFollowActive !== next);
+    ttsFollowActive = next;
+    if (!next) {
+      clearTtsMidPageTimers();
+    }
+    if (changed && window.LingoBridge && window.LingoBridge.onTtsFollowChanged) {
+      window.LingoBridge.onTtsFollowChanged(next);
+    }
+  }
+
+  function handleUserPageLanded(targetPage) {
+    pageExplicitlyPositioned = true;
+    if (ttsSpokenStartPage >= 0) {
+      var onSpoken = (targetPage >= ttsSpokenStartPage && targetPage <= ttsSpokenEndPage);
+      setTtsFollowInternal(onSpoken);
+    }
+  }
+
+  window.setTtsFollow = function(follow, jumpNow) {
+    var next = !!follow;
+    ttsFollowActive = next;
+    if (!next) {
+      clearTtsMidPageTimers();
+    } else if (jumpNow) {
+      repositionToActiveTtsSpan(true);
+    }
+  };
+
   // Animation state (pure rAF for silky 60/120fps, zero stutter)
   var animRafId = 0;
   var dragRafId = 0;
@@ -642,10 +687,14 @@ $chapterBodyHtml
     animRafId = requestAnimationFrame(step);
   }
 
-  function goToPage(pageIdx, animated) {
+  function goToPage(pageIdx, animated, isUserAction) {
     stopAnimations();
     clearTapHighlight();
+    pageExplicitlyPositioned = true;
     var target = Math.max(0, Math.min(totalPages - 1, pageIdx));
+    if (isUserAction === true) {
+      handleUserPageLanded(target);
+    }
     if (!animated || target === currentPage || window.__lingoPageTurnMode === 'none') {
       currentPage = target;
       resetVisualLayers();
@@ -668,10 +717,11 @@ $chapterBodyHtml
   }
   window.goToPage = goToPage;
 
-  function nextPage() {
+  function nextPage(isUserAction) {
     if (isAnimating) return;
+    var userDriven = (isUserAction !== false);
     if (currentPage < totalPages - 1) {
-      goToPage(currentPage + 1, true);
+      goToPage(currentPage + 1, true, userDriven);
     } else {
       resetVisualLayers();
       if (window.LingoBridge && window.LingoBridge.onRequestNextChapter) {
@@ -681,10 +731,11 @@ $chapterBodyHtml
   }
   window.nextPage = nextPage;
 
-  function prevPage() {
+  function prevPage(isUserAction) {
     if (isAnimating) return;
+    var userDriven = (isUserAction !== false);
     if (currentPage > 0) {
-      goToPage(currentPage - 1, true);
+      goToPage(currentPage - 1, true, userDriven);
     } else {
       resetVisualLayers();
       if (window.LingoBridge && window.LingoBridge.onRequestPrevChapter) {
@@ -1071,8 +1122,10 @@ $chapterBodyHtml
 
       if (mode === 'none') {
         if (shouldTurn) {
-          currentPage = currentPage + (dir < 0 ? 1 : -1);
+          var nextPageNone = currentPage + (dir < 0 ? 1 : -1);
+          currentPage = nextPageNone;
           resetVisualLayers();
+          handleUserPageLanded(nextPageNone);
           notifyPageChanged();
         } else {
           resetVisualLayers();
@@ -1087,6 +1140,7 @@ $chapterBodyHtml
 
       if (shouldTurn) {
         var targetPage = currentPage + (dir < 0 ? 1 : -1);
+        handleUserPageLanded(targetPage);
         var remainingRatio = Math.max(0.25, 1 - Math.abs(dx) / pageWidth);
         var baseDur = mode === 'simulation' ? 280 : (mode === 'fade' ? 200 : 240);
         var dur = Math.max(110, Math.round(baseDur * remainingRatio));
@@ -1258,6 +1312,9 @@ $chapterBodyHtml
     syncUnderContent();
     requestAnimationFrame(function() {
       relayoutPages(prevRatio);
+      if (ttsFollowActive && ttsSpokenStartPage >= 0 && !isDraggingPage) {
+        repositionToActiveTtsSpan(false);
+      }
     });
   };
 
@@ -1533,6 +1590,9 @@ $chapterBodyHtml
   var lastTtsCharCursor = 0;
 
   function clearTtsHighlight() {
+    clearTtsMidPageTimers();
+    ttsSpokenStartPage = -1;
+    ttsSpokenEndPage = -1;
     if (!contentEl) return;
     var active = contentEl.querySelectorAll('span.lingo-tts-active');
     for (var i = 0; i < active.length; i++) {
@@ -1691,31 +1751,160 @@ $chapterBodyHtml
     }
   };
 
-  window.highlightTtsSentence = function(sentenceText, sentenceIndex) {
+  function findBestMatch(haystack, sub, expPos, seqStart) {
+    if (!sub || !haystack) return -1;
+    if (seqStart >= 0) {
+      var seqHit = haystack.indexOf(sub, seqStart);
+      if (seqHit >= 0 && seqHit <= seqStart + 800) {
+        return seqHit;
+      }
+    }
+    var bestIdx = -1;
+    var bestDist = 1e12;
+    var from = 0;
+    while (from <= haystack.length - sub.length) {
+      var idx = haystack.indexOf(sub, from);
+      if (idx < 0) break;
+      var dist = Math.abs(idx - expPos);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = idx;
+      }
+      from = idx + Math.max(1, sub.length);
+    }
+    return bestIdx;
+  }
+
+  function inspectActiveTtsPages(spans) {
+    if (!spans || !spans.length || !contentEl) {
+      return { pages: [], minPage: -1, maxPage: -1, pageWidths: {}, totalW: 0 };
+    }
+    var cRect = contentEl.getBoundingClientRect();
+    var pageWidths = {};
+    var totalW = 0;
+    for (var si = 0; si < spans.length; si++) {
+      var rects = spans[si].getClientRects();
+      for (var ri = 0; ri < rects.length; ri++) {
+        var r = rects[ri];
+        if (r.width <= 0.5 || r.height <= 0.5) continue;
+        var sampleX = r.left + Math.min(8, r.width * 0.5);
+        var relX = sampleX - cRect.left;
+        if (relX < -4) continue;
+        var p = Math.max(0, Math.min(totalPages - 1, Math.floor((relX + 6) / pageWidth)));
+        pageWidths[p] = (pageWidths[p] || 0) + r.width;
+        totalW += r.width;
+      }
+    }
+    var pages = Object.keys(pageWidths).map(function(k) { return Number(k); }).sort(function(a, b) { return a - b; });
+    if (!pages.length) {
+      return { pages: [], minPage: -1, maxPage: -1, pageWidths: {}, totalW: 0 };
+    }
+    return {
+      pages: pages,
+      minPage: pages[0],
+      maxPage: pages[pages.length - 1],
+      pageWidths: pageWidths,
+      totalW: totalW
+    };
+  }
+
+  function repositionToActiveTtsSpan(animated) {
+    if (!contentEl) return;
+    var spans = contentEl.querySelectorAll('span.lingo-tts-active');
+    if (!spans || !spans.length) return;
+    var info = inspectActiveTtsPages(spans);
+    if (info.minPage < 0) return;
+    ttsSpokenStartPage = info.minPage;
+    ttsSpokenEndPage = info.maxPage;
+    var targetPage = info.minPage;
+    if (info.maxPage > info.minPage && info.totalW > 0) {
+      var startShare = (info.pageWidths[info.minPage] || 0) / info.totalW;
+      if (startShare < 0.28) {
+        targetPage = info.pages[1];
+      }
+    }
+    if (targetPage !== currentPage && !isDraggingPage) {
+      goToPage(targetPage, !!animated, false);
+    }
+  }
+
+  window.highlightTtsSentence = function(sentenceText, sentenceIndex, totalSentences, speed) {
+    ttsHighlightToken++;
+    var myToken = ttsHighlightToken;
     clearTtsHighlight();
     var needle = (sentenceText || '').replace(/\s+/g, ' ').trim();
     if (!needle || !contentEl) return;
-    if (sentenceIndex === 0) lastTtsCharCursor = 0;
+    if (sentenceIndex === 0) {
+      lastTtsCharCursor = 0;
+      lastTtsSentenceIndex = -1;
+    }
 
     var index = buildReadableLinearIndex();
     var entries = index.entries;
     var fullNorm = index.fullNorm;
-    // Probe with first 28 chars of needle in case long sentence was chunked or punctuation normalized
-    var probe = needle.length > 32 ? needle.slice(0, 32) : needle;
-    var searchFrom = Math.max(0, lastTtsCharCursor - 24);
-    var hitStart = fullNorm.indexOf(probe, searchFrom);
-    if (hitStart < 0) hitStart = fullNorm.indexOf(probe, 0);
-    if (hitStart < 0 && probe.length > 10) {
-      var shortProbe = probe.slice(0, 12);
-      hitStart = fullNorm.indexOf(shortProbe, searchFrom);
-      if (hitStart < 0) hitStart = fullNorm.indexOf(shortProbe, 0);
-    }
-    if (hitStart < 0) return;
+    if (!fullNorm.length) return;
 
-    var hitEnd = Math.min(entries.length, hitStart + needle.length);
-    // Trim trailing spaces if needle overshot slightly
+    var hasIdx = (typeof sentenceIndex === 'number' && sentenceIndex >= 0);
+    var expectedPos = (totalSentences && totalSentences > 1 && hasIdx)
+      ? Math.round((sentenceIndex / totalSentences) * fullNorm.length)
+      : lastTtsCharCursor;
+    var seqStart = (hasIdx && sentenceIndex === lastTtsSentenceIndex + 1)
+      ? Math.max(0, lastTtsCharCursor - 24)
+      : -1;
+
+    var hitStart = -1;
+    var hitEnd = -1;
+    var probe = needle.length > 36 ? needle.slice(0, 36) : needle;
+    hitStart = findBestMatch(fullNorm, probe, expectedPos, seqStart);
+    if (hitStart < 0 && probe.length > 14) {
+      hitStart = findBestMatch(fullNorm, probe.slice(0, 14), expectedPos, seqStart);
+    }
+    if (hitStart >= 0) {
+      hitEnd = Math.min(entries.length, hitStart + needle.length);
+    } else {
+      // Compact fallback: ignore spaces, wrappers, and invisible soft breaks when matching HTML vs extracted text
+      var STRIP_RE = /[\s"'“”‘’「」『』《》【】（）()\[\]\u200B\uFEFF\u00AD]/g;
+      var compactChars = [];
+      var compactToEntryIdx = [];
+      for (var fi = 0; fi < fullNorm.length; fi++) {
+        var fch = fullNorm.charAt(fi);
+        if (!/[\s"'“”‘’「」『』《》【】（）()\[\]\u200B\uFEFF\u00AD]/.test(fch)) {
+          compactChars.push(fch);
+          compactToEntryIdx.push(fi);
+        }
+      }
+      var compactFull = compactChars.join('');
+      var cNeedle = needle.replace(STRIP_RE, '');
+      if (compactFull.length > 0 && cNeedle.length > 0) {
+        var expCompact = (totalSentences && totalSentences > 1 && hasIdx)
+          ? Math.round((sentenceIndex / totalSentences) * compactFull.length)
+          : Math.round((lastTtsCharCursor / Math.max(1, fullNorm.length)) * compactFull.length);
+        var cSeqStart = (hasIdx && sentenceIndex === lastTtsSentenceIndex + 1)
+          ? Math.max(0, Math.round((Math.max(0, lastTtsCharCursor - 24) / Math.max(1, fullNorm.length)) * compactFull.length))
+          : -1;
+        var cProbes = [];
+        if (cNeedle.length > 24) cProbes.push(cNeedle.slice(0, 24));
+        else cProbes.push(cNeedle);
+        if (cNeedle.length > 10) cProbes.push(cNeedle.slice(0, 10));
+        if (cNeedle.length > 5) cProbes.push(cNeedle.slice(0, 5));
+        var cStart = -1;
+        for (var pi = 0; pi < cProbes.length; pi++) {
+          cStart = findBestMatch(compactFull, cProbes[pi], expCompact, cSeqStart);
+          if (cStart >= 0) break;
+        }
+        if (cStart >= 0) {
+          var cEndIdx = Math.min(compactFull.length - 1, cStart + cNeedle.length - 1);
+          hitStart = compactToEntryIdx[cStart];
+          hitEnd = Math.min(entries.length, compactToEntryIdx[cEndIdx] + 1);
+        }
+      }
+    }
+
+    if (hitStart < 0 || hitEnd <= hitStart) return;
+
     while (hitEnd > hitStart + 1 && fullNorm.charAt(hitEnd - 1) === ' ') hitEnd--;
     lastTtsCharCursor = hitEnd;
+    lastTtsSentenceIndex = hasIdx ? sentenceIndex : -1;
 
     // Group contiguous character spans per text node and wrap safely in reverse order
     var slices = [];
@@ -1735,7 +1924,7 @@ $chapterBodyHtml
     }
     if (curNode) slices.push({ node: curNode, start: sStart, end: sEnd });
 
-    var firstSpan = null;
+    var createdSpans = [];
     for (var si = slices.length - 1; si >= 0; si--) {
       var sl = slices[si];
       var txt = sl.node.nodeValue || '';
@@ -1750,26 +1939,76 @@ $chapterBodyHtml
       sp.className = 'lingo-tts-active';
       sp.textContent = txt.slice(sl.start, clampedEnd);
       frag.appendChild(sp);
-      firstSpan = sp;
+      createdSpans.push(sp);
       if (clampedEnd < txt.length) {
         frag.appendChild(document.createTextNode(txt.slice(clampedEnd)));
       }
       parent.replaceChild(frag, sl.node);
     }
+    createdSpans.reverse();
+    syncUnderContent();
 
-    // Automatically turn horizontal page when active spoken sentence crosses onto another page!
-    if (firstSpan) {
-      var markRect = firstSpan.getBoundingClientRect();
-      var cRect = contentEl.getBoundingClientRect();
-      var relX = markRect.left - cRect.left;
-      if (relX >= -4) {
-        var targetPage = Math.max(0, Math.min(totalPages - 1, Math.floor((relX + 8) / pageWidth)));
-        if (targetPage !== currentPage && !isDraggingPage) {
-          goToPage(targetPage, true);
-        }
+    var info = inspectActiveTtsPages(createdSpans);
+    if (info.minPage < 0) return;
+    ttsSpokenStartPage = info.minPage;
+    ttsSpokenEndPage = info.maxPage;
+
+    // Free-browse guard: if user flipped away, never yank the viewport back
+    if (!ttsFollowActive) {
+      if (currentPage >= info.minPage && currentPage <= info.maxPage) {
+        setTtsFollowInternal(true);
+      } else {
+        return;
       }
     }
-    syncUnderContent();
+
+    pageExplicitlyPositioned = true;
+    if (info.minPage === info.maxPage) {
+      if (currentPage !== info.minPage && !isDraggingPage) {
+        goToPage(info.minPage, true, false);
+      }
+      return;
+    }
+
+    // Sentence spans 2 or more horizontal pages: stay/jump cleanly and schedule mid-sentence page turn!
+    var startShare = info.totalW > 0 ? ((info.pageWidths[info.minPage] || 0) / info.totalW) : 1;
+    if (currentPage === info.maxPage) {
+      return;
+    }
+    if (startShare < 0.28) {
+      var jumpPage = info.pages[1];
+      if (currentPage !== jumpPage && !isDraggingPage) {
+        goToPage(jumpPage, true, false);
+      }
+      return;
+    }
+
+    if (currentPage !== info.minPage && !isDraggingPage) {
+      goToPage(info.minPage, true, false);
+    }
+
+    var cjkMatches = needle.match(/[\u3400-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/g);
+    var cjkN = cjkMatches ? cjkMatches.length : 0;
+    var otherN = Math.max(0, needle.length - cjkN);
+    var effSpeed = Math.max(0.5, Math.min(2.5, Number(speed) || 1.0));
+    var estMs = ((cjkN / 4.6) + (otherN / 14.5)) * 1000 / effSpeed;
+
+    var cumW = info.pageWidths[info.minPage] || 0;
+    for (var pIdx = 1; pIdx < info.pages.length; pIdx++) {
+      var targetNextPage = info.pages[pIdx];
+      var cumShare = info.totalW > 0 ? (cumW / info.totalW) : 0.5;
+      var delayMs = Math.max(300, Math.min(Math.max(380, Math.round(estMs - 200)), Math.round(estMs * cumShare * 0.88)));
+      (function(nextP, dMs) {
+        var tid = setTimeout(function() {
+          if (myToken !== ttsHighlightToken || !ttsFollowActive || isDraggingPage) return;
+          if (currentPage !== nextP) {
+            goToPage(nextP, true, false);
+          }
+        }, dMs);
+        ttsMidPageTimers.push(tid);
+      })(targetNextPage, delayMs);
+      cumW += (info.pageWidths[targetNextPage] || 0);
+    }
   };
 
   // ---- Initial Layout & Resize / Image Load Re-pagination ----
@@ -1783,7 +2022,16 @@ $chapterBodyHtml
       syncUnderContent();
     }
     relayoutPages(initRatio);
-    setTimeout(function() { relayoutPages(initRatio); }, 180);
+    setTimeout(function() {
+      if (!pageExplicitlyPositioned) {
+        relayoutPages(initRatio);
+      } else {
+        relayoutPages();
+        if (ttsFollowActive && ttsSpokenStartPage >= 0 && !isDraggingPage) {
+          repositionToActiveTtsSpan(false);
+        }
+      }
+    }, 180);
   }
 
   window.addEventListener('DOMContentLoaded', initPagination);

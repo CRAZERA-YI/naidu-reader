@@ -1598,6 +1598,9 @@ class NovelAudiobookPlayer(
         private val RUBY_RT_RE = Regex("(?is)<r[tp][^>]*>.*?</r[tp]>")
         private val SCRIPT_STYLE_RE = Regex("(?is)<(?:script|style)[^>]*>.*?</(?:script|style)>")
         private val ANY_TAG_RE = Regex("<[^>]+>")
+        private val DEC_HTML_ENTITY_RE = Regex("&#(\\d+);")
+        private val HEX_HTML_ENTITY_RE = Regex("&#[xX]([0-9a-fA-F]+);")
+        private val WHITESPACE_AND_IDEOGRAPHIC_RE = Regex("[\\s\\u00A0\\u3000]+")
         private val SENTENCE_SPLIT_RE = Regex("(?<=[。！？!?][\"'”’」』）)]{0,2})\\s*(?![\"'”’」』）)])|(?<=\\.[\"'”’)]{1,2})\\s+|(?<=\\.)\\s+(?=[A-ZА-ЯЁ\"'“‘¡¿])")
         private val LATIN_ABBREV_END_RE = Regex(".*\\b(?:Mr|Mrs|Ms|Dr|Prof|St)\\.$", RegexOption.IGNORE_CASE)
         private val CLAUSE_BREAK_SPLIT_RE = Regex("(?<=[；;：:，,])\\s*")
@@ -1813,22 +1816,33 @@ class NovelAudiobookPlayer(
             if (html.isBlank()) return emptyList()
             val noRuby = RUBY_RT_RE.replace(SCRIPT_STYLE_RE.replace(html, " "), "")
             val withNewlines = BLOCK_BREAK_RE.replace(noRuby, "\n")
-            val decoded = ANY_TAG_RE.replace(withNewlines, "")
+            val decodedNamed = ANY_TAG_RE.replace(withNewlines, "")
                 .replace("&nbsp;", " ")
                 .replace("&quot;", "\"")
                 .replace("&apos;", "'")
                 .replace("&#39;", "'")
                 .replace("&ldquo;", "“")
                 .replace("&rdquo;", "”")
+                .replace("&lsquo;", "‘")
+                .replace("&rsquo;", "’")
                 .replace("&mdash;", "—")
                 .replace("&ndash;", "–")
+                .replace("&hellip;", "…")
                 .replace("&amp;", "&")
                 .replace("&lt;", "<")
                 .replace("&gt;", ">")
+            val decodedDec = DEC_HTML_ENTITY_RE.replace(decodedNamed) { m ->
+                val cp = m.groupValues[1].toIntOrNull()
+                if (cp != null && cp in 1..0x10FFFF) String(Character.toChars(cp)) else m.value
+            }
+            val decoded = HEX_HTML_ENTITY_RE.replace(decodedDec) { m ->
+                val cp = m.groupValues[1].toIntOrNull(16)
+                if (cp != null && cp in 1..0x10FFFF) String(Character.toChars(cp)) else m.value
+            }
 
             val out = ArrayList<ChapterTtsSegment>(128)
             for (para in decoded.lines()) {
-                val cleanPara = para.replace(Regex("\\s+"), " ").trim()
+                val cleanPara = para.replace(WHITESPACE_AND_IDEOGRAPHIC_RE, " ").trim()
                 if (cleanPara.isEmpty()) continue
                 if (!cleanPara.any { it.isLetterOrDigit() }) continue
 
